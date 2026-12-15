@@ -20,26 +20,23 @@ VIEWS.title = async el => {
       <div class="row" style="margin-top:6px"><button class="ghost tiny" id="t-keep" style="display:none">Add these to the brief</button></div></div>
     <div class="card"><h3>Brief</h3><p class="small muted">What the video is, who it's for, title and thumbnail ideas, music references. The assistant reads this.</p>${docEditor('brief.md', 14)}</div>
   </div><div>
-    <div class="card"><h3>Thumbnail</h3>
-      <div class="thumbprev">${p.thumbnail ? `<img src="${api.fileUrl(abs(p.thumbnail))}">` : ''}<div class="t" id="t-prev">${esc(p.thumbText || p.workingTitle || p.name)}</div></div>
-      <label class="block" style="margin-top:10px">Text on thumbnail (preview only)<input data-p="thumbText"></label>
-      <label class="block" style="margin-top:10px">Image prompt<textarea id="t-prompt" rows="3" data-p="thumbPrompt" placeholder="e.g. cinematic portrait of a father and son silhouetted at sunset, warm light, emotional, space for text on the left"></textarea></label>
-      <div class="row" style="margin-top:8px"><button id="t-gen">Generate 2</button><button class="ghost" id="t-imp">Import image</button>${backendNote('image')}</div></div>
+    ${thumbEditorHtml()}
     <div class="thumbs">${thumbs.filter(t => t.kind === 'image').map(t => `<div class="thumb ${abs(p.thumbnail) === t.path ? 'sel' : ''}" data-th="${esc(t.path)}"><img src="${api.fileUrl(t.path)}"><div class="cap">${esc(t.name)}</div></div>`).join('')}</div>
   </div></div>`;
-  bind(el, inp => { if (inp.dataset.p === 'thumbText' || inp.dataset.p === 'workingTitle') $('#t-prev').textContent = p.thumbText || p.workingTitle || p.name; });
+  bind(el);
   bindDocs(el);
+  wireThumbEditor(el);
   const out = $('#t-out');
   $('#t-brain').onclick = async () => { out.style.display = 'block'; await aiWrite('Write 10 YouTube title options for this video. Mix emotional, curiosity and plain-spoken styles. Under 60 characters each. One per line, no numbering.', out); $('#t-keep').style.display = ''; };
   $('#t-thumbideas').onclick = async () => { out.style.display = 'block'; await aiWrite('Give 5 thumbnail concepts for this video. For each: the image, the 2-4 words of text, and a one-line image-generation prompt. Keep them honest to the story.', out); $('#t-keep').style.display = ''; };
   $('#t-keep').onclick = () => { saveDoc('brief.md', (S.docs['brief.md'] || '') + '\n\n' + out.textContent); render(); };
   $('#t-gen').onclick = async () => {
     if (!p.thumbPrompt) return toast('Write an image prompt first', true);
-    for (let i = 0; i < 2; i++) runJob('ai:generate', [S.dir, 'image', { prompt: p.thumbPrompt, aspect: 16 / 9, name: 'thumb' }]).then(() => S.stage === 'title' && render());
+    for (let i = 0; i < 2; i++) runJob('ai:generate', [S.dir, 'image', { prompt: p.thumbPrompt, aspect: thumbState().format === 'shorts' ? 9 / 16 : 16 / 9, name: 'thumb' }]).then(() => S.stage === 'title' && render());
     toast('Generating thumbnails…');
   };
   $('#t-imp').onclick = async () => { const f = await call('dialog:files', 'Thumbnail images', ['image']); if (f.length) { await call('project:importAssets', S.dir, 'thumbnails', f); render(); } };
-  $$('[data-th]', el).forEach(t => { t.onclick = () => { p.thumbnail = rel(t.dataset.th); saveProject(); render(); }; });
+  $$('[data-th]', el).forEach(t => { t.onclick = () => { p.thumbnail = rel(t.dataset.th); Object.assign(thumbState(), { zoom: 1, x: 0, y: 0 }); saveProject(); render(); }; });
 };
 
 // ---------- 2. Music ----------

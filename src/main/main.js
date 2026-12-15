@@ -116,7 +116,7 @@ handle('project:assets', (dir, sub) => {
 });
 handle('project:importAssets', (dir, sub, files) => {
   const d = path.join(dir, 'assets', sub); fs.mkdirSync(d, { recursive: true });
-  return files.map(f => { const dest = require('../core/ai/comfyui').uniq(path.join(d, path.basename(f))); fs.copyFileSync(f, dest); return dest; });
+  return files.map(f => { const dest = require('../core/util').uniq(path.join(d, path.basename(f))); fs.copyFileSync(f, dest); return dest; });
 });
 handle('project:transcripts', dir => {
   const d = path.join(dir, '.iapyx', 'transcripts');
@@ -181,6 +181,11 @@ handle('render:start', (dir, p, profileName) => job('render', async (progress, s
   state.cancel = () => renderer.cancel();
   return promise;
 }));
+handle('file:read', f => fs.readFileSync(f));
+handle('thumb:save', (dir, bytes, name) => {
+  const d = path.join(dir, 'exports'); fs.mkdirSync(d, { recursive: true });
+  const f = path.join(d, path.basename(name)); fs.writeFileSync(f, Buffer.from(bytes)); return f;
+});
 handle('render:info', p => ({ duration: timelineDuration(p), chapters: chapters(p) }));
 handle('render:exports', dir => {
   const d = path.join(dir, 'exports');

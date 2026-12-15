@@ -8,7 +8,7 @@ It follows the way a creator actually works:
 
 | # | Stage | What you do | AI that helps (local by default) |
 |---|-------|-------------|------------------|
-| 1 | **Title & thumbnail** | Working title, brief, thumbnail | Title and thumbnail ideas, Z-Image thumbnails |
+| 1 | **Title & thumbnail** | Working title, brief, thumbnail editor (drag to move, scroll to zoom, drag the text, export at YouTube's 3840×2160 or Shorts 2160×3840) | Title and thumbnail ideas, Z-Image thumbnails |
 | 2 | **Music** | Paste Spotify/YouTube references, generate a royalty-free soundtrack, build a playlist that keeps playing while you work | References → style prompt; ACE-Step 1.5 music |
 | 3 | **Script** | Write while the music plays; word count and read time | Outline, hooks, tighten, honest notes, shot list |
 | 4 | **Shot list & footage** | Film what's missing; link shoot folders from your drives | — |
