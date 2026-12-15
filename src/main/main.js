@@ -116,7 +116,7 @@ handle('project:assets', (dir, sub) => {
 });
 handle('project:importAssets', (dir, sub, files) => {
   const d = path.join(dir, 'assets', sub); fs.mkdirSync(d, { recursive: true });
-  return files.map(f => { const dest = require('../core/ai/comfyui').uniq(path.join(d, path.basename(f))); fs.copyFileSync(f, dest); return dest; });
+  return files.map(f => { const dest = require('../core/util').uniq(path.join(d, path.basename(f))); fs.copyFileSync(f, dest); return dest; });
 });
 handle('project:transcripts', dir => {
   const d = path.join(dir, '.iapyx', 'transcripts');
