@@ -258,3 +258,13 @@ function bind(el, after) {
 }
 function docEditor(name, rows = 18) { return `<textarea class="doc" data-doc="${name}" rows="${rows}" spellcheck="true">${esc(S.docs[name] || '')}</textarea>`; }
 function bindDocs(el) { $$('[data-doc]', el).forEach(t => t.addEventListener('input', () => saveDoc(t.dataset.doc, t.value))); }
+
+// Tab in an empty box with a suggested example fills in that example.
+document.addEventListener('keydown', ev => {
+  const t = ev.target;
+  if (ev.key !== 'Tab' || ev.shiftKey || !t.matches || !t.matches('[data-suggest]') || t.value) return;
+  ev.preventDefault();
+  t.value = t.placeholder.replace(/^e\.g\.\s*/, '');
+  t.dispatchEvent(new Event('input', { bubbles: true }));
+  t.dispatchEvent(new Event('change', { bubbles: true }));
+});

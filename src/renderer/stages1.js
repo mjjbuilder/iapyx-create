@@ -14,7 +14,7 @@ VIEWS.title = async el => {
   const thumbs = await call('project:assets', S.dir, 'thumbnails');
   el.innerHTML = head('Title & thumbnail', 'Decide what people click on first. Everything else serves this.') + `
   <div class="cols"><div>
-    <div class="card"><label class="block">Working title<input id="t-title" data-p="workingTitle" placeholder="${esc(p.name)}"></label>
+    <div class="card"><label class="block">Working title<input id="t-title" data-p="workingTitle" data-suggest placeholder="${esc(p.name)}"></label>
       <div class="row" style="margin-top:10px"><button id="t-brain">Brainstorm 10 titles</button><button class="ghost" id="t-thumbideas">Thumbnail ideas</button>${backendNote('write')}</div>
       <div class="ai-out" id="t-out" style="margin-top:10px;display:none"></div>
       <div class="row" style="margin-top:6px"><button class="ghost tiny" id="t-keep" style="display:none">Add these to the brief</button></div></div>
@@ -55,9 +55,9 @@ VIEWS.music = async el => {
       <div class="row"><input id="m-ref" placeholder="https://open.spotify.com/track/… or https://youtu.be/…" style="flex:2"><input id="m-refnote" placeholder="what you like about it" style="flex:1"><button class="ghost" id="m-addref">Add</button></div>
       <div class="row" style="margin-top:8px"><button class="ghost" id="m-toprompt">Turn references into a prompt</button>${backendNote('write')}</div></div>
     <div class="card"><h3>Generate</h3>
-      <label class="block">Style prompt (genre, instruments, mood, tempo)<textarea data-p="musicPrompt" rows="3" placeholder="cinematic ambient piano, soft strings, warm analog pads, slow 70 bpm, hopeful, emotional build"></textarea></label>
+      <label class="block">Style prompt (genre, instruments, mood, tempo)<textarea data-p="musicPrompt" rows="3" data-suggest placeholder="cinematic ambient piano, soft strings, warm analog pads, slow 70 bpm, hopeful, emotional build"></textarea></label>
       <label class="block" style="margin-top:8px">Lyrics (leave empty for instrumental)<textarea data-p="musicLyrics" rows="3" placeholder="[verse]&#10;…"></textarea></label>
-      <div class="row" style="margin-top:8px"><label>Seconds <input type="number" data-p="musicSeconds" style="width:80px" placeholder="120"></label><label>Variations <input type="number" id="m-n" value="2" min="1" max="6" style="width:60px"></label>
+      <div class="row" style="margin-top:8px"><label>Seconds <input type="number" data-p="musicSeconds" style="width:80px" data-suggest placeholder="120"></label><label>Variations <input type="number" id="m-n" value="2" min="1" max="6" style="width:60px"></label>
       <button id="m-gen">Generate</button><button class="ghost" id="m-imp">Import track</button>${backendNote('music')}</div>
       <p class="small muted" style="margin-top:8px">${cfg.backend === 'local' ? 'ACE-Step is Apache 2.0: you own what it makes and can monetize it.' : 'ElevenLabs Music is cleared for commercial use on paid plans.'} Imported tracks are your responsibility to license.</p></div>
   </div><div>

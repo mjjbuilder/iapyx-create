@@ -273,7 +273,7 @@ VIEWS.render = async el => {
       <p class="small muted">A card with the link and a QR code, as the last part of the video or in a corner during it. The link also goes in the description.</p>
       <label><input type="checkbox" data-p="fundraiser.enabled"> Show the fundraiser card</label>
       <label class="block" style="margin-top:8px">Link<input data-p="fundraiser.url" placeholder="https://…"></label>
-      <label class="block" style="margin-top:8px">Headline<input data-p="fundraiser.title" placeholder="Support the fundraiser"></label>
+      <label class="block" style="margin-top:8px">Headline<input data-p="fundraiser.title" data-suggest placeholder="Support the fundraiser"></label>
       <label class="block" style="margin-top:8px">Line under it<input data-p="fundraiser.note" placeholder="In memory of …"></label>
       <div class="row" style="margin-top:8px"><label><input type="checkbox" data-p="fundraiser.showQr"> QR code</label>
         <select data-p="fundraiser.placement"><option value="end">End card</option><option value="overlay">Corner card during video</option></select>

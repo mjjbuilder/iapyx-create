@@ -62,7 +62,7 @@ function thumbEditorHtml() {
       <button class="ghost tiny" id="th-reset">Reset</button></div>
     <div class="row" style="margin-top:10px"><button id="th-export" ${p.thumbnail ? '' : 'disabled'}>Export for YouTube</button><span class="small muted" id="th-exp-note">${THUMB_FORMATS[e.format].w}×${THUMB_FORMATS[e.format].h} JPG, YouTube's recommended size</span></div>
     <hr>
-    <label class="block">Image prompt<textarea id="t-prompt" rows="3" data-p="thumbPrompt" placeholder="e.g. cinematic portrait of a father and son silhouetted at sunset, warm light, emotional, space for text on the left"></textarea></label>
+    <label class="block">Image prompt<textarea id="t-prompt" rows="3" data-p="thumbPrompt" data-suggest placeholder="e.g. cinematic portrait of a father and son silhouetted at sunset, warm light, emotional"></textarea></label>
     <div class="row" style="margin-top:8px"><button id="t-gen">Generate 2</button><button class="ghost" id="t-imp">Import image</button>${backendNote('image')}</div></div>`;
 }
 

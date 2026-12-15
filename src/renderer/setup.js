@@ -74,8 +74,8 @@ VIEWS.setup = async el => {
     <p class="small muted" style="margin-top:10px">Every local model here allows commercial use of what it makes. ACE-Step writes new music each time, and it's yours to use in monetized videos.</p></div>
   <div class="grid2"><div class="card"><h3>Folders</h3>
     <label class="block">Footage folders, one per line. Shoots are read from here and never moved.<textarea data-s="footageRoots" rows="3">${esc((s.footageRoots || []).join('\n'))}</textarea></label><br>
-    <label class="block">Master SSD folder for finished projects (wrap-up copies here)<input data-s="masterRoot" value="${esc(s.masterRoot || '')}" placeholder="D:\\Michael Video Creation\\YouTube\\mjjtech\\Videos"></label><br>
-    <label class="block">Backup folder (wrap-up)<input data-s="backupRoot" value="${esc(s.backupRoot || '')}" placeholder="E:\\_Master Backup"></label><br>
+    <label class="block">Master SSD folder for finished projects (wrap-up copies here)<input data-s="masterRoot" value="${esc(s.masterRoot || '')}" data-suggest placeholder="D:\\Michael Video Creation\\YouTube\\mjjtech\\Videos"></label><br>
+    <label class="block">Backup folder (wrap-up)<input data-s="backupRoot" value="${esc(s.backupRoot || '')}" data-suggest placeholder="E:\\_Master Backup"></label><br>
     <label class="block">Claude Code command (optional assistant)<input data-s="claudePath" value="${esc(s.claudePath)}"></label></div>
   <div class="card"><h3>Cloud keys (optional)</h3>
     <label class="block">Replicate<input type="password" data-s="keys.replicate" value="${esc(s.keys.replicate)}"></label><br>
