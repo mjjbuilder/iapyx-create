@@ -28,7 +28,7 @@ VIEWS.title = async el => {
   wireThumbEditor(el);
   const out = $('#t-out');
   $('#t-brain').onclick = async () => { out.style.display = 'block'; await aiWrite('Write 10 YouTube title options for this video. Mix emotional, curiosity and plain-spoken styles. Under 60 characters each. One per line, no numbering.', out); $('#t-keep').style.display = ''; };
-  $('#t-thumbideas').onclick = async () => { out.style.display = 'block'; await aiWrite('Give 5 thumbnail concepts for this video. For each: the image, the 2-4 words of text, and a one-line image-generation prompt. Keep them honest to the story.', out); $('#t-keep').style.display = ''; };
+  $('#t-thumbideas').onclick = async () => { out.style.display = 'block'; await aiWrite('Give 5 thumbnail concepts for this video. For each: the image idea and a one-line image-generation prompt. Keep them honest to the story.', out); $('#t-keep').style.display = ''; };
   $('#t-keep').onclick = () => { saveDoc('brief.md', (S.docs['brief.md'] || '') + '\n\n' + out.textContent); render(); };
   $('#t-gen').onclick = async () => {
     if (!p.thumbPrompt) return toast('Write an image prompt first', true);
