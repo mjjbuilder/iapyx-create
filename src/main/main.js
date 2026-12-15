@@ -81,6 +81,8 @@ handle('ai:download', (task, model) => job('download', async (progress, state) =
   await ai.downloadModel(task, model, progress);
   return { task, model };
 }));
+handle('runtime:legacy', () => runtime.legacyCache());
+handle('runtime:removeLegacy', () => runtime.removeLegacyCache());
 handle('runtime:open', () => shell.openPath(runtime.status().root));
 
 // ---- dialogs / shell ----

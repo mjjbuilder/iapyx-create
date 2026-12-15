@@ -58,7 +58,7 @@ VIEWS.setup = async el => {
     ? `<p><span class="pill ok">installed</span> <span class="small muted">PyTorch ${esc(rt.info.torch || '')} · ${rt.info.cuda ? 'GPU: ' + esc(rt.info.gpu || '') : 'no CUDA GPU visible'}</span></p>`
     : '<p class="muted">One click downloads a private Python with PyTorch and the AI libraries into the app\'s own folder (about 6 GB, once). It doesn\'t install anything else on your PC. Each model then downloads the first time you use it.</p>';
   const rtBtn = rt.installed
-    ? '<button class="ghost" id="rt-open">Open models folder</button>'
+    ? '<button class="ghost" id="rt-open">Open models folder</button><span id="rt-legacy"></span>'
     : `<button id="rt-install" ${installing ? 'disabled' : ''}>${installing ? 'Installing…' : 'Install local AI'}</button>`;
 
   el.innerHTML = `<div class="stagehead"><h1>AI setup</h1><p class="muted">Everything runs on your PC, inside the app. No other programs to install.</p></div>
@@ -110,6 +110,15 @@ VIEWS.setup = async el => {
   }; });
   $$('[data-ext]', el).forEach(a => { a.onclick = e => { e.preventDefault(); call('shell:external', a.dataset.ext); }; });
   if ($('#rt-open')) $('#rt-open').onclick = () => call('runtime:open');
+  if ($('#rt-legacy')) call('runtime:legacy').then(l => {
+    if (l.gb < 0.05 || !$('#rt-legacy')) return;
+    $('#rt-legacy').innerHTML = `<button class="ghost" id="rt-legacy-rm" title="${esc(l.dir)}">Remove old duplicate model cache (${l.gb.toFixed(1)} GB)</button>`;
+    $('#rt-legacy-rm').onclick = async () => {
+      const a = await ask(`Delete the old model cache (${l.gb.toFixed(1)} GB)? It's an unused copy from an earlier version of the app. Your current models, projects and footage are not touched. Type DELETE to confirm.`, 'DELETE');
+      if (!/^delete$/i.test((a || '').trim())) return;
+      await call('runtime:removeLegacy'); toast('Old model cache removed'); render();
+    };
+  });
   if ($('#rt-install')) $('#rt-install').onclick = async () => {
     $('#rt-install').disabled = true; $('#rt-install').textContent = 'Installing…'; $('#rt-prog').style.display = '';
     try {

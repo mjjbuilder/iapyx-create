@@ -344,16 +344,17 @@ function request(op, params, onEvent = () => {}) {
 }
 // Start the worker in the background at launch so PyTorch is already imported
 // when the first AI task comes in.
+// Before Dec 2026 models went to the Hugging Face cache (models/hub), which needs symlinks on
+// Windows. Models now live in plain folders, so that old cache is unused. Only removed when the
+// person clicks the button in AI setup.
+function legacyCache() { const d = path.join(P.models, 'hub'); return { dir: d, gb: fs.existsSync(d) ? dirSize(d) / 1e9 : 0 }; }
+function removeLegacyCache() { fs.rmSync(legacyCache().dir, { recursive: true, force: true }); }
 function warm() {
   if (!status().installed) return;
-  // Before Dec 2026 models went to the Hugging Face cache (models/hub), which needs symlinks on
-  // Windows and failed; models now live in plain folders, so that old cache is unused duplicate data.
-  const legacy = path.join(P.models, 'hub');
-  if (fs.existsSync(legacy)) fs.rm(legacy, { recursive: true, force: true }, () => {});
   try { startWorker(); } catch { /* shown on first use */ }
 }
 function cancelWorker() { if (worker) { try { worker.kill(); } catch { /* gone */ } } }
 
 function shutdown() { stopMusic(); cancelWorker(); }
 
-module.exports = { P, status, install, warm, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };
+module.exports = { P, status, install, warm, legacyCache, removeLegacyCache, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };
