@@ -33,7 +33,7 @@ function drawThumb(ctx, W, H, img, e, text, { guides = false } = {}) {
     ctx.font = `700 ${px}px "Space Grotesk"`;
     ctx.textBaseline = 'top';
     ctx.lineJoin = 'round';
-    text.split('\n').forEach((line, i) => {
+    thumbLines(ctx, W, e, text).forEach((line, i) => {
       const y = e.ty * H + i * px * 1.05;
       ctx.lineWidth = px * 0.14; ctx.strokeStyle = 'rgba(0,0,0,.85)'; ctx.strokeText(line, e.tx * W, y);
       ctx.fillStyle = e.color || '#ffffff'; ctx.fillText(line, e.tx * W, y);
@@ -50,11 +50,26 @@ function drawThumb(ctx, W, H, img, e, text, { guides = false } = {}) {
   }
 }
 
+// Wrap each line so the text stays inside the frame (from its left edge to 95% of the width).
+function thumbLines(ctx, W, e, text) {
+  const max = Math.max(W * 0.2, W * (0.95 - e.tx));
+  const out = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const t = line ? line + ' ' + word : word;
+      if (line && ctx.measureText(t).width > max) { out.push(line); line = word; } else line = t;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
 function textBox(ctx, W, H, e, text) {
   if (!text) return null;
   const px = e.tsize * H;
   ctx.font = `700 ${px}px "Space Grotesk"`;
-  const lines = text.split('\n');
+  const lines = thumbLines(ctx, W, e, text);
   const w = Math.max(...lines.map(l => ctx.measureText(l).width));
   return { x: e.tx * W, y: e.ty * H, w, h: lines.length * px * 1.05 };
 }

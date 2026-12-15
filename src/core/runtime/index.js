@@ -66,6 +66,8 @@ function env(extra = {}) {
     UV_CACHE_DIR: path.join(root(), 'uv-cache'),
     UV_PYTHON_PREFERENCE: 'only-managed',
     HF_HOME: P.models,
+    IAPYX_MODELS: P.models,
+    HF_HUB_DISABLE_SYMLINKS_WARNING: '1',
     HF_HUB_DISABLE_TELEMETRY: '1',
     ACESTEP_CHECKPOINTS_DIR: P.checkpoints,
     PYTHONUNBUFFERED: '1',
@@ -233,7 +235,8 @@ async function install(progress, isCancelled = () => false) {
 }
 
 // ---------- model files on disk ----------
-function hfDir(repo) { return path.join(P.models, 'hub', 'models--' + repo.replace('/', '--')); }
+// One plain folder per model (no HF cache symlinks: Windows needs admin for those).
+function hfDir(repo) { return path.join(P.models, repo.replace('/', '--')); }
 function dirSize(d) {
   let n = 0;
   const walk = x => { let es = []; try { es = fs.readdirSync(x, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = path.join(x, e.name); if (e.isDirectory()) walk(p); else { try { n += fs.lstatSync(p).size; } catch { /* gone */ } } } };
@@ -242,8 +245,7 @@ function dirSize(d) {
 function hasModel(task, model) {
   if (task === 'music') return fs.existsSync(path.join(P.checkpoints, model)) && fs.existsSync(path.join(P.checkpoints, 'vae'));
   const repo = task === 'transcribe' ? `Systran/faster-whisper-${model}` : model;
-  const d = path.join(hfDir(repo), 'snapshots');
-  return fs.existsSync(d) && fs.readdirSync(d).length > 0 && !fs.existsSync(path.join(hfDir(repo), '.incomplete-marker'));
+  return fs.existsSync(path.join(hfDir(repo), '.iapyx-complete'));
 }
 
 // Download ACE-Step models with its own downloader; show progress by folder size.
@@ -299,9 +301,9 @@ let seq = 0;
 
 function startWorker() {
   if (worker && worker.exitCode === null) return worker;
-  worker = spawn(P.python, [path.join(SCRIPTS, 'worker.py')], { cwd: P.ace, env: env(), windowsHide: true });
+  const w = worker = spawn(P.python, [path.join(SCRIPTS, 'worker.py')], { cwd: P.ace, env: env(), windowsHide: true });
   let buf = '', errTail = '';
-  worker.stdout.on('data', d => {
+  w.stdout.on('data', d => {
     buf += d;
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -309,15 +311,20 @@ function startWorker() {
       if (!line.startsWith('{')) continue;
       let m; try { m = JSON.parse(line); } catch { continue; }
       const p = pending.get(m.id); if (!p) continue;
-      if (m.error) { pending.delete(m.id); p.reject(SAC_RE.test(m.error) ? sacError(m.error) : new Error(m.error)); } else if (m.done) { pending.delete(m.id); p.resolve(m.result); } else p.onEvent(m);
+      if (m.error) {
+        pending.delete(m.id); p.reject(SAC_RE.test(m.error) ? sacError(m.error) : new Error(m.error));
+        // A failed task can leave download threads or GPU memory behind: start fresh next time.
+        if (worker === w) worker = null;
+        try { w.kill(); } catch { /* gone */ }
+      } else if (m.done) { pending.delete(m.id); p.resolve(m.result); } else p.onEvent(m);
     }
   });
-  worker.stderr.on('data', d => { errTail = (errTail + d).slice(-3000); });
-  worker.on('close', code => {
-    for (const [, p] of pending) p.reject(SAC_RE.test(errTail) ? sacError(errTail) : new Error(`AI worker stopped (${code}).\n${errTail.slice(-1200)}`));
-    pending.clear(); worker = null;
+  w.stderr.on('data', d => { errTail = (errTail + d).slice(-3000); });
+  w.on('close', code => {
+    for (const [id, p] of pending) if (p.w === w) { pending.delete(id); p.reject(SAC_RE.test(errTail) ? sacError(errTail) : new Error(code === null ? 'An earlier AI task failed, so this one was stopped. Try again.' : `AI worker stopped (${code}).\n${errTail.slice(-1200)}`)); }
+    if (worker === w) worker = null;
   });
-  return worker;
+  return w;
 }
 
 function request(op, params, onEvent = () => {}) {
@@ -325,7 +332,7 @@ function request(op, params, onEvent = () => {}) {
   const w = startWorker();
   const id = ++seq;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject, onEvent });
+    pending.set(id, { resolve, reject, onEvent, w });
     w.stdin.write(JSON.stringify({ id, op, params }) + '\n');
   });
 }

@@ -63,20 +63,31 @@ def cached(key, loader):
     return _loaded["obj"]
 
 
+def model_dir(repo):
+    """Each model lives in its own plain folder: <runtime>/models/<org>--<name>.
+    We don't use the Hugging Face cache layout because it needs symlinks, which
+    normal Windows accounts can't create (WinError 1314)."""
+    return os.path.join(os.environ.get("IAPYX_MODELS") or os.environ.get("HF_HOME", ""), repo.replace("/", "--"))
+
+
 def ensure_download(rid, repo, approx_gb, label):
-    """Download a Hugging Face repo once, reporting progress by folder size."""
+    """Download a Hugging Face repo once (no symlinks), reporting progress by folder size.
+    Returns the local folder to load from."""
+    d = model_dir(repo)
+    marker = os.path.join(d, ".iapyx-complete")
+    if os.path.exists(marker):
+        return d
     from huggingface_hub import snapshot_download
 
-    hub = os.path.join(os.environ.get("HF_HOME", ""), "hub", "models--" + repo.replace("/", "--"))
     done = threading.Event()
 
     def watch():
         while not done.wait(2):
             size = 0
-            for d, _, files in os.walk(hub):
+            for root, _, files in os.walk(d):
                 for f in files:
                     try:
-                        size += os.path.getsize(os.path.join(d, f))
+                        size += os.path.getsize(os.path.join(root, f))
                     except OSError:
                         pass
             gb = size / 1e9
@@ -85,7 +96,11 @@ def ensure_download(rid, repo, approx_gb, label):
     t = threading.Thread(target=watch, daemon=True)
     t.start()
     try:
-        return snapshot_download(repo, allow_patterns=None)
+        os.makedirs(d, exist_ok=True)
+        snapshot_download(repo, local_dir=d)
+        with open(marker, "w") as f:
+            f.write(repo)
+        return d
     finally:
         done.set()
 
@@ -107,8 +122,7 @@ def op_download(rid, p):
 def op_write(rid, p):
     from transformers import AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
 
-    repo = p["model"]
-    ensure_download(rid, repo, p.get("gb", 16), "writing model")
+    repo = ensure_download(rid, p["model"], p.get("gb", 16), "writing model")
 
     def load():
         tok = AutoTokenizer.from_pretrained(repo)
@@ -143,8 +157,7 @@ def dims(aspect, long_side, mult=16):
 def op_image(rid, p):
     from diffusers import ZImagePipeline
 
-    repo = p["model"]
-    ensure_download(rid, repo, p.get("gb", 21), "image model")
+    repo = ensure_download(rid, p["model"], p.get("gb", 21), "image model")
 
     def load():
         pipe = ZImagePipeline.from_pretrained(repo, torch_dtype=torch.bfloat16)
@@ -170,8 +183,7 @@ def op_video(rid, p):
     from diffusers import AutoencoderKLWan, WanPipeline
     from diffusers.utils import export_to_video, load_image
 
-    repo = p["model"]
-    ensure_download(rid, repo, p.get("gb", 25), "video model")
+    repo = ensure_download(rid, p["model"], p.get("gb", 25), "video model")
 
     def load():
         vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.float32)
@@ -208,14 +220,14 @@ def op_transcribe(rid, p):
     from faster_whisper import WhisperModel
 
     size = p.get("model", "large-v3")
-    ensure_download(rid, f"Systran/faster-whisper-{size}", p.get("gb", 3), "speech model")
+    path = ensure_download(rid, f"Systran/faster-whisper-{size}", p.get("gb", 3), "speech model")
 
     def load():
         try:
-            return WhisperModel(size, device="cuda", compute_type="float16") if CUDA else WhisperModel(size, device="cpu", compute_type="int8")
+            return WhisperModel(path, device="cuda", compute_type="float16") if CUDA else WhisperModel(path, device="cpu", compute_type="int8")
         except Exception as e:  # CUDA libs missing: CPU still works
             print("whisper on GPU failed, using CPU:", e, file=sys.stderr)
-            return WhisperModel(size, device="cpu", compute_type="int8")
+            return WhisperModel(path, device="cpu", compute_type="int8")
 
     model = cached("whisper:" + size, load)
     segments, info = model.transcribe(p["file"], word_timestamps=True, vad_filter=True)
