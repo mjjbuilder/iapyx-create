@@ -310,6 +310,7 @@ function startWorker() {
       const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
       if (!line.startsWith('{')) continue;
       let m; try { m = JSON.parse(line); } catch { continue; }
+      if (m.ready) { w.ready = true; continue; }
       const p = pending.get(m.id); if (!p) continue;
       if (m.error) {
         pending.delete(m.id); p.reject(SAC_RE.test(m.error) ? sacError(m.error) : new Error(m.error));
@@ -331,13 +332,17 @@ function request(op, params, onEvent = () => {}) {
   if (!status().installed) return Promise.reject(new Error('Local AI is not installed yet. Open AI setup and click "Install local AI".'));
   const w = startWorker();
   const id = ++seq;
+  if (!w.ready) onEvent({ stage: 'Starting local AI (loading PyTorch)', pct: 0.02 });
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject, onEvent, w });
     w.stdin.write(JSON.stringify({ id, op, params }) + '\n');
   });
 }
+// Start the worker in the background at launch so PyTorch is already imported
+// when the first AI task comes in.
+function warm() { if (status().installed) { try { startWorker(); } catch { /* shown on first use */ } } }
 function cancelWorker() { if (worker) { try { worker.kill(); } catch { /* gone */ } } }
 
 function shutdown() { stopMusic(); cancelWorker(); }
 
-module.exports = { P, status, install, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };
+module.exports = { P, status, install, warm, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };

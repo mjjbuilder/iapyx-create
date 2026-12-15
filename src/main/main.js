@@ -32,6 +32,7 @@ if (process.env.IAPYX_USERDATA) app.setPath('userData', process.env.IAPYX_USERDA
 app.whenReady().then(() => {
   settings.init(app.getPath('userData'));
   createWindow();
+  if (!process.env.IAPYX_SCREENSHOT) setTimeout(() => ai.warmup().catch(() => {}), 1500);
   // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_STAGE=edit IAPYX_PROJECT=dir] captures the window and quits.
   if (process.env.IAPYX_SCREENSHOT) {
     win.webContents.on('console-message', (_e, level, msg) => console.log('[renderer]', msg));
@@ -166,7 +167,7 @@ handle('ai:write', (dir, messages) => job('write', async (progress, state) => {
   const ctrl = new AbortController();
   state.cancel = () => { ctrl.abort(); if (settings.get().ai.write.backend === 'local') runtime.cancelWorker(); };
   let text = '';
-  const out = await ai.write(messages, { dir, signal: ctrl.signal, onToken: t => { text += t; progress({ token: t }); } });
+  const out = await ai.write(messages, { dir, signal: ctrl.signal, onToken: t => { text += t; progress({ token: t }); }, onProgress: progress });
   return { text: out || text };
 }));
 handle('claude:ask', (dir, prompt) => job('claude', async (progress, state) => {

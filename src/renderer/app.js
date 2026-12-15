@@ -199,8 +199,11 @@ async function sendAssistant() {
     } else {
       const history = S.assistant.msgs.filter(m => m !== reply && m.role !== 'tool').map(m => ({ role: m.role, content: m.content }));
       history[history.length - 1].content = contextBlock() + '\n\n' + history[history.length - 1].content;
-      const r = await runJob('ai:write', [S.dir, [{ role: 'system', content: SYSTEM }, ...history]], { onToken: t => { reply.content += t; drawMsgs(); } });
-      reply.content = r.text || reply.content;
+      const r = await runJob('ai:write', [S.dir, [{ role: 'system', content: SYSTEM }, ...history]], {
+        onToken: t => { if (reply.status) { reply.status = ''; reply.content = ''; } reply.content += t; drawMsgs(); },
+        onProgress: j => { if (j.stage && (!reply.content || reply.status)) { reply.status = j.stage; reply.content = j.stage + (j.pct ? ` ${Math.round(j.pct * 100)}%` : '') + '…'; drawMsgs(); } }
+      });
+      reply.content = r.text || reply.content; reply.status = '';
     }
   } catch (e) { reply.content = '⚠ ' + e.message; }
   S.assistant.busy = false; drawMsgs();

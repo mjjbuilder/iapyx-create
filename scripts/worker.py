@@ -119,17 +119,30 @@ def op_download(rid, p):
     return {"ok": True}
 
 
-def op_write(rid, p):
-    from transformers import AutoModelForCausalLM, AutoTokenizer, TextIteratorStreamer
+def load_writer(rid, p):
+    from transformers import AutoModelForCausalLM, AutoTokenizer
 
     repo = ensure_download(rid, p["model"], p.get("gb", 16), "writing model")
 
     def load():
+        send(id=rid, stage="Loading the writing model onto the GPU", pct=0.5)
         tok = AutoTokenizer.from_pretrained(repo)
         model = AutoModelForCausalLM.from_pretrained(repo, torch_dtype=torch.bfloat16 if CUDA else torch.float32, device_map=DEVICE)
         return tok, model
 
-    tok, model = cached("write:" + repo, load)
+    return cached("write:" + repo, load)
+
+
+def op_preload_write(rid, p):
+    """Load the writing model ahead of time so the first answer starts right away."""
+    load_writer(rid, p)
+    return {"ok": True}
+
+
+def op_write(rid, p):
+    from transformers import TextIteratorStreamer
+
+    tok, model = load_writer(rid, p)
     send(id=rid, stage="Writing")
     try:
         text = tok.apply_chat_template(p["messages"], tokenize=False, add_generation_prompt=True, enable_thinking=False)
@@ -258,6 +271,7 @@ OPS = {k[3:]: v for k, v in globals().items() if k.startswith("op_")}
 
 
 def main():
+    send(ready=True, cuda=CUDA, vram_gb=round(VRAM_GB, 1))
     for line in sys.stdin:
         line = line.strip()
         if not line:

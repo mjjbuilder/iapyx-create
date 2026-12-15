@@ -51,7 +51,7 @@ async function status() {
 }
 
 // ---------- writing ----------
-async function write(messages, { onToken, dir } = {}) {
+async function write(messages, { onToken, onProgress, dir } = {}) {
   const s = await normalized();
   const cfg = s.ai.write;
   if (cfg.backend === 'claude-code') {
@@ -59,8 +59,17 @@ async function write(messages, { onToken, dir } = {}) {
     const { promise } = claude.ask(dir, prompt, { fresh: true, onEvent: e => e.type === 'text' && onToken && onToken(e.text) });
     return promise;
   }
-  const r = await runtime.request('write', { model: cfg.model, gb: modelInfo('write', cfg.model).gb, messages }, ev => { if (ev.token && onToken) onToken(ev.token); });
+  const r = await runtime.request('write', { model: cfg.model, gb: modelInfo('write', cfg.model).gb, messages }, ev => { if (ev.token) { if (onToken) onToken(ev.token); } else if (onProgress) onProgress(ev); });
   return r.text;
+}
+
+// Warm up at launch: import PyTorch, and load the writing model if it's already downloaded.
+async function warmup() {
+  const s = await normalized();
+  if (!runtime.status().installed) return;
+  runtime.warm();
+  const cfg = s.ai.write;
+  if (cfg.backend === 'local' && runtime.hasModel('write', cfg.model)) runtime.request('preload_write', { model: cfg.model }).catch(() => {});
 }
 
 // ---------- transcription ----------
@@ -149,4 +158,4 @@ async function generate(task, params, outDir, { onProgress, isCancelled } = {}) 
 function need(s, k) { if (!s.keys[k]) throw new Error(`Add your ${k} API key in AI setup first.`); return s.keys[k]; }
 function aspectName(a) { return !a ? '16:9' : a >= 1.5 ? '16:9' : a <= 0.7 ? '9:16' : '1:1'; }
 
-module.exports = { status, write, transcribe, generate, downloadModel, TASKS, recommend };
+module.exports = { status, write, warmup, transcribe, generate, downloadModel, TASKS, recommend };
