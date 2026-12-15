@@ -20,7 +20,7 @@ const { spawn } = require('child_process');
 const settings = require('../settings');
 
 const ACE_REF = 'main';
-const RUNTIME_VERSION = 2; // 2: no venvs (Smart App Control blocks venv launchers)
+const RUNTIME_VERSION = 3; // 2: no venvs; 3: signed python.org Python on Windows (Smart App Control)
 const SCRIPTS = path.join(__dirname, '..', '..', '..', 'scripts').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
 
 const root = () => path.join(settings.dir, 'runtime');
@@ -37,9 +37,18 @@ const P = {
 
 // The full-version folder uv installs, e.g. python/cpython-3.12.12-windows-x86_64-none/python.exe
 // (not the "cpython-3.12-..." minor-version link next to it).
+// On Windows we use python.org's official build from its NuGet package instead: every
+// file in it is signed by the Python Software Foundation, which Smart App Control
+// requires (it blocked unsigned .pyd files in uv's build).
+const WIN_PY_VERSION = '3.12.10';
+const winPyDir = () => path.join(root(), 'python-win', WIN_PY_VERSION);
 let pyCache = null;
 function findBasePython() {
   if (pyCache && fs.existsSync(pyCache)) return pyCache;
+  if (process.platform === 'win32') {
+    const exe = path.join(winPyDir(), 'tools', 'python.exe');
+    return fs.existsSync(exe) ? (pyCache = exe) : null;
+  }
   const d = path.join(root(), 'python');
   let dirs = [];
   try { dirs = fs.readdirSync(d).filter(n => /^cpython-3\.12\.\d+/.test(n)).sort().reverse(); } catch { return null; }
@@ -103,6 +112,15 @@ function extract(archive, dir) {
   return exec('tar', ['-xf', archive, '-C', dir]);
 }
 
+// Windows Smart App Control blocks unsigned DLLs. Turn its cryptic error into advice.
+const SAC_RE = /Application Control policy has blocked|os error 4551/i;
+function sacError(detail) {
+  return new Error('Windows Smart App Control blocked a file the local AI needs.\n\n' +
+    'Some AI libraries (PyTorch, NumPy) ship files without a code signature, and Smart App Control refuses to load those. ' +
+    'Your options: use the cloud options in AI setup for music, images and video, or turn Smart App Control off in ' +
+    'Windows Security > App & browser control (Windows only lets you turn it back on by resetting the PC).\n\nDetail: ' + String(detail).slice(-400));
+}
+
 function exec(bin, args, { cwd, extraEnv, onLine } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(bin, args, { cwd, env: env(extraEnv), windowsHide: true });
@@ -112,8 +130,8 @@ function exec(bin, args, { cwd, extraEnv, onLine } = {}) {
       if (onLine) s.split(/\r?\n|\r/).map(x => x.trim()).filter(Boolean).forEach(onLine);
     };
     p.stdout.on('data', feed); p.stderr.on('data', feed);
-    p.on('error', reject);
-    p.on('close', c => (c === 0 ? resolve(tail) : reject(new Error(`${path.basename(bin)} ${args[0]} failed (${c}):\n${tail.slice(-1500)}`))));
+    p.on('error', e => reject(SAC_RE.test(e.message) ? sacError(e.message) : e));
+    p.on('close', c => (c === 0 ? resolve(tail) : reject(SAC_RE.test(tail) ? sacError(tail) : new Error(`${path.basename(bin)} ${args[0]} failed (${c}):\n${tail.slice(-1500)}`))));
   });
 }
 
@@ -166,8 +184,20 @@ async function install(progress, isCancelled = () => false) {
   // Control on (the default for new PCs) the unsigned python.exe launchers that venvs
   // create are blocked ("An Application Control policy has blocked this file").
   // So everything installs straight into this base Python, which runs fine.
-  progress({ stage: 'Downloading a private Python 3.12', pct: 0.1 });
-  await exec(P.uv, ['python', 'install', '3.12'], { cwd: root() });
+  if (process.platform === 'win32') {
+    if (!findBasePython()) {
+      const pkg = path.join(tmp, `python.${WIN_PY_VERSION}.nupkg`);
+      await download(`https://api.nuget.org/v3-flatcontainer/python/${WIN_PY_VERSION}/python.${WIN_PY_VERSION}.nupkg`, pkg,
+        f => progress({ stage: 'Downloading Python 3.12 from python.org', pct: 0.1 + (f || 0) * 0.02 }));
+      const zip = pkg.replace(/\.nupkg$/, '.zip'); // tar picks the format from the content, the name just helps
+      fs.copyFileSync(pkg, zip);
+      await extract(zip, winPyDir());
+    }
+  } else {
+    progress({ stage: 'Downloading a private Python 3.12', pct: 0.1 });
+    await exec(P.uv, ['python', 'install', '3.12'], { cwd: root() });
+  }
+  pyCache = null;
   const py = findBasePython();
   if (!py) throw new Error('Python 3.12 download finished but python was not found in ' + path.join(root(), 'python'));
   check();
@@ -194,7 +224,7 @@ async function install(progress, isCancelled = () => false) {
 
   // 5. Sanity check: can Python see the GPU?
   progress({ stage: 'Checking the GPU from Python', pct: 0.95 });
-  const out = await exec(P.python, ['-c', 'import torch, json; print(json.dumps({"torch": torch.__version__, "cuda": torch.cuda.is_available(), "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}))']);
+  const out = await exec(P.python, ['-c', 'import ctypes, numpy, torch, json; print(json.dumps({"torch": torch.__version__, "cuda": torch.cuda.is_available(), "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}))']);
   const info = JSON.parse(out.trim().split('\n').pop());
   fs.writeFileSync(P.ready, JSON.stringify({ version: RUNTIME_VERSION, aceRef: ACE_REF, python: py, installed: new Date().toISOString(), ...info }, null, 2));
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -250,7 +280,7 @@ async function musicServer(model, progress) {
   music = { proc, port, model, url };
   music.ready = (async () => {
     for (let i = 0; i < 600; i++) {
-      if (proc.exitCode !== null) throw new Error('Music engine stopped while starting:\n' + log.slice(-1200));
+      if (proc.exitCode !== null) throw (SAC_RE.test(log) ? sacError(log) : new Error('Music engine stopped while starting:\n' + log.slice(-1200)));
       try { const r = await fetch(url + '/health', { signal: AbortSignal.timeout(2000) }); if (r.ok) return; } catch { /* starting */ }
       if (progress) progress({ stage: `Starting the music engine (${i}s)` });
       await new Promise(r => setTimeout(r, 1000));
@@ -279,12 +309,12 @@ function startWorker() {
       if (!line.startsWith('{')) continue;
       let m; try { m = JSON.parse(line); } catch { continue; }
       const p = pending.get(m.id); if (!p) continue;
-      if (m.error) { pending.delete(m.id); p.reject(new Error(m.error)); } else if (m.done) { pending.delete(m.id); p.resolve(m.result); } else p.onEvent(m);
+      if (m.error) { pending.delete(m.id); p.reject(SAC_RE.test(m.error) ? sacError(m.error) : new Error(m.error)); } else if (m.done) { pending.delete(m.id); p.resolve(m.result); } else p.onEvent(m);
     }
   });
   worker.stderr.on('data', d => { errTail = (errTail + d).slice(-3000); });
   worker.on('close', code => {
-    for (const [, p] of pending) p.reject(new Error(`AI worker stopped (${code}).\n${errTail.slice(-1200)}`));
+    for (const [, p] of pending) p.reject(SAC_RE.test(errTail) ? sacError(errTail) : new Error(`AI worker stopped (${code}).\n${errTail.slice(-1200)}`));
     pending.clear(); worker = null;
   });
   return worker;
