@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; img-src 'self' file: data: blob:; media-src 'self' file: blob: mediastream:; style-src 'self' 'unsafe-inline'; font-src 'self' file:; script-src 'self'">
+<title>Iapyx Create</title>
+<link rel="stylesheet" href="brand/fonts.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top">
+  <img src="brand/lockup-dark.svg" class="logo" alt="Iapyx">
+  <span class="appname">Create</span>
+  <span id="projname" class="projname"></span>
+  <span class="spacer"></span>
+  <span id="jobs" class="jobs"></span>
+  <button id="btn-projects" class="ghost">Projects</button>
+  <button id="btn-setup" class="ghost">AI setup</button>
+  <button id="btn-assistant" class="ghost">Assistant</button>
+</header>
+<div id="body">
+  <nav id="stages"></nav>
+  <main id="main"></main>
+  <aside id="assistant"></aside>
+</div>
+<footer id="player"></footer>
+<div id="toast"></div>
+<script src="app.js"></script>
+<script src="setup.js"></script>
+<script src="stages1.js"></script>
+<script src="stages2.js"></script>
+</body>
+</html>

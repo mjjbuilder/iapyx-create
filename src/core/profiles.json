@@ -1,0 +1,8 @@
+{
+  "YouTube (16:9 1080p)":          { "width": 1920, "height": 1080, "fps": 30, "crf": 18, "preset": "medium",   "lufs": -14 },
+  "YouTube 4K (16:9 2160p)":       { "width": 3840, "height": 2160, "fps": 30, "crf": 18, "preset": "medium",   "lufs": -14 },
+  "Shorts / TikTok / Reels (9:16)": { "width": 1080, "height": 1920, "fps": 30, "crf": 19, "preset": "medium",   "lufs": -14 },
+  "Square (1:1)":                  { "width": 1080, "height": 1080, "fps": 30, "crf": 19, "preset": "medium",   "lufs": -14 },
+  "X (16:9 720p)":                 { "width": 1280, "height": 720,  "fps": 30, "crf": 21, "preset": "medium",   "lufs": -14 },
+  "Draft preview (540p, fast)":    { "width": 960,  "height": 540,  "fps": 30, "crf": 28, "preset": "ultrafast", "lufs": -14 }
+}
