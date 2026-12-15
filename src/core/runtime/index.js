@@ -3,12 +3,12 @@
 //   <app data>/runtime/
 //     uv/            uv (Astral's single-file Python manager), downloaded once
 //     python/        a private Python 3.12 that uv downloads (does not touch any system Python)
-//     ace-step/      ACE-Step 1.5 source + its .venv (PyTorch CUDA 12.8, diffusers, transformers)
+//     ace-step/      ACE-Step 1.5 source (run from source, no venv)
 //     checkpoints/   ACE-Step music models
 //     models/        Hugging Face models (image, video, writing, captions)
 //
-// One click runs `uv sync` in ACE-Step (which brings a CUDA PyTorch that supports
-// RTX 50-series cards) and adds faster-whisper + video export to the same env. Two
+// One click installs ACE-Step's locked dependencies (CUDA 12.8 PyTorch, which supports
+// RTX 50-series cards) plus faster-whisper straight into that private Python. Two
 // local processes then serve everything:
 //   - ACE-Step's own API server for music (started on first use)
 //   - scripts/worker.py for images, video, writing and transcription (one model in
@@ -20,7 +20,7 @@ const { spawn } = require('child_process');
 const settings = require('../settings');
 
 const ACE_REF = 'main';
-const RUNTIME_VERSION = 1;
+const RUNTIME_VERSION = 2; // 2: no venvs (Smart App Control blocks venv launchers)
 const SCRIPTS = path.join(__dirname, '..', '..', '..', 'scripts').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
 
 const root = () => path.join(settings.dir, 'runtime');
@@ -29,11 +29,26 @@ const P = {
   get uvDir() { return path.join(root(), 'uv'); },
   get uv() { return path.join(root(), 'uv', process.platform === 'win32' ? 'uv.exe' : 'uv'); },
   get ace() { return path.join(root(), 'ace-step'); },
-  get python() { return path.join(root(), 'ace-step', '.venv', process.platform === 'win32' ? 'Scripts\\python.exe' : 'bin/python'); },
+  get python() { return findBasePython() || path.join(root(), 'python', 'missing'); },
   get checkpoints() { return path.join(root(), 'checkpoints'); },
   get models() { return path.join(root(), 'models'); },
   get ready() { return path.join(root(), 'ready.json'); }
 };
+
+// The full-version folder uv installs, e.g. python/cpython-3.12.12-windows-x86_64-none/python.exe
+// (not the "cpython-3.12-..." minor-version link next to it).
+let pyCache = null;
+function findBasePython() {
+  if (pyCache && fs.existsSync(pyCache)) return pyCache;
+  const d = path.join(root(), 'python');
+  let dirs = [];
+  try { dirs = fs.readdirSync(d).filter(n => /^cpython-3\.12\.\d+/.test(n)).sort().reverse(); } catch { return null; }
+  for (const n of dirs) {
+    const exe = process.platform === 'win32' ? path.join(d, n, 'python.exe') : path.join(d, n, 'bin', 'python3.12');
+    if (fs.existsSync(exe)) return (pyCache = exe);
+  }
+  return null;
+}
 
 function env(extra = {}) {
   return {
@@ -46,6 +61,9 @@ function env(extra = {}) {
     ACESTEP_CHECKPOINTS_DIR: P.checkpoints,
     PYTHONUNBUFFERED: '1',
     PYTHONIOENCODING: 'utf-8',
+    PYTHONNOUSERSITE: '1',
+    // ACE-Step and its bundled nano-vllm run from source instead of being built/installed
+    PYTHONPATH: [P.ace, path.join(P.ace, 'acestep', 'third_parts', 'nano-vllm')].join(path.delimiter),
     ...extra
   };
 }
@@ -142,25 +160,43 @@ async function install(progress, isCancelled = () => false) {
   }
   check();
 
-  // 3. Python + PyTorch (CUDA 12.8) + ACE-Step deps, all private to the app
-  let n = 0;
-  await exec(P.uv, ['sync', '--python', '3.12'], {
-    cwd: P.ace,
-    onLine: l => progress({ stage: 'Installing Python, PyTorch and AI libraries (a few GB, first time only): ' + l.slice(0, 90), pct: Math.min(0.85, 0.1 + (++n / 400) * 0.75) })
-  });
+  // 3. A private Python 3.12 (python-build-standalone, signed by the PSF on Windows).
+  //
+  // No virtual environments and no build environments: on Windows 11 with Smart App
+  // Control on (the default for new PCs) the unsigned python.exe launchers that venvs
+  // create are blocked ("An Application Control policy has blocked this file").
+  // So everything installs straight into this base Python, which runs fine.
+  progress({ stage: 'Downloading a private Python 3.12', pct: 0.1 });
+  await exec(P.uv, ['python', 'install', '3.12'], { cwd: root() });
+  const py = findBasePython();
+  if (!py) throw new Error('Python 3.12 download finished but python was not found in ' + path.join(root(), 'python'));
   check();
 
-  // 4. Extras for captions and video export in the same env
-  await exec(P.uv, ['pip', 'install', '--python', P.python, 'faster-whisper>=1.1', 'imageio>=2.34', 'imageio-ffmpeg>=0.5', 'ftfy'], {
-    cwd: P.ace,
-    onLine: l => progress({ stage: 'Adding captions and video export: ' + l.slice(0, 90), pct: 0.9 })
-  });
+  // 4. ACE-Step's exact, tested dependency versions (from its uv.lock), minus the
+  //    project itself and nano-vllm, which run from source via PYTHONPATH.
+  const req = path.join(tmp, 'requirements.txt');
+  await exec(P.uv, ['export', '--frozen', '--no-emit-project', '--no-emit-package', 'nano-vllm', '--no-hashes', '--no-dev', '--no-header', '--format', 'requirements-txt', '-o', req], { cwd: P.ace });
+  const pip = (args, label, from, to) => {
+    let n = 0;
+    return exec(P.uv, ['pip', 'install', '--python', py, '--break-system-packages', '--no-build-isolation',
+      '--index-strategy', 'unsafe-best-match', '--extra-index-url', 'https://download.pytorch.org/whl/cu128', ...args], {
+      cwd: root(),
+      onLine: l => progress({ stage: `${label}: ${l.slice(0, 90)}`, pct: Math.min(to, from + (++n / 400) * (to - from)) })
+    });
+  };
+  await pip(['setuptools<72', 'wheel', 'hatchling'], 'Preparing Python', 0.12, 0.14);
+  check();
+  await pip(['-r', req], 'Installing PyTorch and AI libraries (a few GB, first time only)', 0.14, 0.85);
+  check();
+
+  // 5. Extras for captions and video export
+  await pip(['faster-whisper>=1.1', 'imageio>=2.34', 'imageio-ffmpeg>=0.5', 'ftfy'], 'Adding captions and video export', 0.86, 0.92);
 
   // 5. Sanity check: can Python see the GPU?
   progress({ stage: 'Checking the GPU from Python', pct: 0.95 });
   const out = await exec(P.python, ['-c', 'import torch, json; print(json.dumps({"torch": torch.__version__, "cuda": torch.cuda.is_available(), "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}))']);
   const info = JSON.parse(out.trim().split('\n').pop());
-  fs.writeFileSync(P.ready, JSON.stringify({ version: RUNTIME_VERSION, aceRef: ACE_REF, installed: new Date().toISOString(), ...info }, null, 2));
+  fs.writeFileSync(P.ready, JSON.stringify({ version: RUNTIME_VERSION, aceRef: ACE_REF, python: py, installed: new Date().toISOString(), ...info }, null, 2));
   fs.rmSync(tmp, { recursive: true, force: true });
   progress({ stage: 'Local AI ready', pct: 1 });
   return info;

@@ -39,7 +39,7 @@ ffmpeg comes bundled. If `npm start` says Electron isn't installed, run `node no
 Open **AI setup** and click **Install local AI**. The app downloads, into its own folder only:
 
 - [uv](https://github.com/astral-sh/uv) (a single-file Python manager) and a private Python 3.12. Your system Python, if any, is never touched.
-- PyTorch with CUDA 12.8 (supports RTX 50-series) plus the AI libraries, about 6 GB once.
+- PyTorch with CUDA 12.8 (supports RTX 50-series) plus the AI libraries, about 6 GB once. They go straight into that private Python, with no virtual environments, so it works with Windows Smart App Control turned on.
 
 Each model then downloads the first time you use it (or press **Download now**). The app runs everything itself: [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5)'s music server, and `scripts/worker.py` for images, video, writing and captions, keeping one model in GPU memory at a time.
 
