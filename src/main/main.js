@@ -9,6 +9,7 @@ const project = require('../core/project');
 const media = require('../core/media');
 const ai = require('../core/ai');
 const claude = require('../core/claude');
+const runtime = require('../core/runtime');
 const { render, PROFILES, chapters, timelineDuration } = require('../core/render');
 
 let win;
@@ -48,6 +49,7 @@ app.whenReady().then(() => {
   }
 });
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => runtime.shutdown());
 
 const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
 const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args));
@@ -72,28 +74,13 @@ handle('job:cancel', id => { const j = jobs.get(id); if (j) { j.cancelled = true
 handle('settings:get', () => ({ ...settings.get(), userData: settings.dir }));
 handle('settings:set', patch => settings.set(patch));
 handle('ai:status', () => ai.status());
-handle('ai:importWorkflow', async task => {
-  const r = await dialog.showOpenDialog(win, { title: `ComfyUI workflow for ${task} (exported with "Export (API)")`, filters: [{ name: 'Workflow JSON', extensions: ['json'] }], properties: ['openFile'] });
-  if (r.canceled) return null;
-  const wf = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8'));
-  if (wf.nodes && wf.links) throw new Error('That is a regular workflow file. In ComfyUI use Workflow > Export (API) instead.');
-  const dest = settings.workflowFile(task);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.writeFileSync(dest, JSON.stringify(wf, null, 2));
-  return dest;
-});
-handle('ollama:pull', model => job('pull', async progress => {
-  const { Ollama } = require('../core/ai/ollama');
-  await new Ollama(settings.get().ollamaUrl).pull(model, progress);
-  return { model };
+handle('runtime:install', () => job('install', (progress, state) => runtime.install(progress, () => state.cancelled)));
+handle('ai:download', (task, model) => job('download', async (progress, state) => {
+  state.cancel = () => runtime.cancelWorker();
+  await ai.downloadModel(task, model, progress);
+  return { task, model };
 }));
-handle('whisper:install', () => job('install', progress => new Promise((resolve, reject) => {
-  const p = spawn(settings.get().pythonPath, ['-m', 'pip', 'install', '--upgrade', 'faster-whisper'], { windowsHide: true });
-  p.stdout.on('data', d => progress({ stage: String(d).trim().split('\n').pop().slice(0, 120) }));
-  p.stderr.on('data', d => progress({ stage: String(d).trim().split('\n').pop().slice(0, 120) }));
-  p.on('error', e => reject(new Error('Python not found. Install Python 3.10+ from python.org (tick "Add to PATH"). ' + e.message)));
-  p.on('close', c => (c === 0 ? resolve({ ok: true }) : reject(new Error('pip install failed'))));
-})));
+handle('runtime:open', () => shell.openPath(runtime.status().root));
 
 // ---- dialogs / shell ----
 handle('dialog:folder', async (title, defaultPath) => {
@@ -157,23 +144,27 @@ handle('media:proxy', (dir, item) => job('proxy', async progress => {
 handle('media:profiles', () => PROFILES);
 
 // ---- AI ----
-handle('ai:transcribe', (dir, items) => job('transcribe', async progress => {
+handle('ai:transcribe', (dir, items) => job('transcribe', async (progress, state) => {
+  state.cancel = () => runtime.cancelWorker();
   let n = 0;
   for (const it of items) {
-    progress({ stage: `Transcribing ${++n}/${items.length}: ${it.name}`, pct: (n - 1) / items.length });
-    await ai.transcribe(it.path, path.join(dir, '.iapyx', 'transcripts', it.id + '.json'));
+    n++;
+    progress({ stage: `Transcribing ${n}/${items.length}: ${it.name}`, pct: (n - 1) / items.length });
+    await ai.transcribe(it.path, path.join(dir, '.iapyx', 'transcripts', it.id + '.json'), p => progress({ stage: `${it.name}: ${p.stage || ''}`, pct: p.pct }));
   }
   return { count: items.length };
 }));
 const OUT = { music: 'music', image: 'thumbnails', video: 'generated' };
 handle('ai:generate', (dir, task, params) => job('gen-' + task, async (progress, state) => {
+  if (settings.get().ai[task].backend === 'local' && task !== 'music') state.cancel = () => runtime.cancelWorker();
+  if (settings.get().ai[task].backend === 'local' && task === 'music') state.cancel = () => runtime.stopMusic();
   const sub = params.sub || OUT[task];
   const files = await ai.generate(task, params, path.join(dir, 'assets', sub), { onProgress: progress, isCancelled: () => state.cancelled });
   return { files, task, params };
 }));
 handle('ai:write', (dir, messages) => job('write', async (progress, state) => {
   const ctrl = new AbortController();
-  state.cancel = () => ctrl.abort();
+  state.cancel = () => { ctrl.abort(); if (settings.get().ai.write.backend === 'local') runtime.cancelWorker(); };
   let text = '';
   const out = await ai.write(messages, { dir, signal: ctrl.signal, onToken: t => { text += t; progress({ token: t }); } });
   return { text: out || text };

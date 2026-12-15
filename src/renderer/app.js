@@ -96,13 +96,17 @@ async function aiWrite(task, out, { context = true } = {}) {
 // ---------- layout ----------
 function renderNav() {
   const nav = $('#stages');
-  if (!S.dir) { nav.innerHTML = `<button class="on"><span class="n">◆</span>Projects</button>`; return; }
-  nav.innerHTML = STAGES.map(([k, l], i) => `<button data-stage="${k}" class="${S.stage === k ? 'on' : ''}"><span class="n">${i + 1}</span>${l}</button>`).join('') +
-    `<div class="sep"></div><button data-stage="setup" class="${S.stage === 'setup' ? 'on' : ''}"><span class="n">⚙</span>AI setup</button>`;
+  const tab = (k, icon, label) => `<button data-stage="${k}" class="${S.stage === k ? 'on' : ''}"><span class="n">${icon}</span>${label}</button>`;
+  let h = tab('home', '◆', 'Projects') + tab('setup', '⚙', 'AI setup');
+  if (S.dir) {
+    h += `<div class="sep"></div><div class="small muted" style="padding:4px 10px 6px;font-family:var(--head)">${esc(S.project.name)}</div>`;
+    h += STAGES.map(([k, l], i) => tab(k, i + 1, l)).join('');
+  }
+  nav.innerHTML = h;
 }
 $('#stages').addEventListener('click', e => { const b = e.target.closest('[data-stage]'); if (b) go(b.dataset.stage); });
 $('#btn-setup').onclick = () => go('setup');
-$('#btn-projects').onclick = () => { S.dir = null; go('home'); };
+$('#btn-projects').onclick = () => go('home');
 $('#btn-assistant').onclick = () => $('#body').classList.toggle('no-assistant');
 
 function go(stage) { S.stage = stage; S.sel = null; $('#main').scrollTop = 0; render(); }
@@ -110,7 +114,7 @@ function go(stage) { S.stage = stage; S.sel = null; $('#main').scrollTop = 0; re
 function render() {
   renderNav();
   $('#projname').textContent = S.project && S.dir ? S.project.name : '';
-  const fn = VIEWS[S.dir || S.stage === 'setup' ? S.stage : 'home'] || VIEWS.home;
+  const fn = (S.stage === 'home' || S.stage === 'setup' || S.dir) ? (VIEWS[S.stage] || VIEWS.home) : VIEWS.home;
   // Each render gets its own container, so a slow (async) view that finishes late
   // writes into a detached node instead of over the page you're on now.
   const n = S.renderN = (S.renderN || 0) + 1;
@@ -210,7 +214,7 @@ VIEWS.home = async el => {
   el.innerHTML = `<div class="home">
     <div class="hero"><h1>Make the video. <span class="grad-text">Keep the story.</span></h1>
     <p class="muted">Iapyx Create walks one video from title to upload: music, script, voiceover, footage, AI shots, edit, premiere, render and wrap-up. Your footage stays where it is; nothing is ever deleted.</p>
-    <div class="row"><button id="h-new">New video project</button><button class="ghost" id="h-open">Open project folder</button></div></div>
+    <div class="row"><button id="h-new">+ Create new project</button><button class="ghost" id="h-open">Open project folder</button></div></div>
     ${!S.settings?.setupDone ? `<div class="card"><h3>First time here?</h3><p class="muted">Set up your local AI models first. It takes a few minutes and picks models for your GPU.</p><button id="h-setup">Open AI setup</button></div>` : ''}
     <div class="card"><h3>Recent projects</h3><div class="list">${recents.length ? recents.map(r => `<div class="item"><span class="grow">${esc(base(r))}<div class="small muted">${esc(r)}</div></span><button class="ghost tiny" data-open="${esc(r)}">Open</button></div>`).join('') : '<p class="muted">None yet.</p>'}</div></div></div>`;
   $('#h-new').onclick = newProject;
@@ -230,7 +234,8 @@ async function newProject() {
 }
 async function openProject(dir) {
   const r = await call('project:open', dir);
-  Object.assign(S, { dir, project: r.project, library: r.library, docs: r.docs, stage: S.project && S.dir === dir ? S.stage : 'title' });
+  const same = S.dir === dir && S.stage !== 'home';
+  Object.assign(S, { dir, project: r.project, library: r.library, docs: r.docs, stage: same ? S.stage : 'title' });
   S.transcripts = new Set(await call('project:transcripts', dir));
   S.assistant.msgs = [];
   setPlaylist(S.project.playlist || []);

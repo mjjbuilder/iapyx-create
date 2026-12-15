@@ -1,0 +1,270 @@
+// The app's own local-AI runtime. Nothing for the user to install by hand:
+//
+//   <app data>/runtime/
+//     uv/            uv (Astral's single-file Python manager), downloaded once
+//     python/        a private Python 3.12 that uv downloads (does not touch any system Python)
+//     ace-step/      ACE-Step 1.5 source + its .venv (PyTorch CUDA 12.8, diffusers, transformers)
+//     checkpoints/   ACE-Step music models
+//     models/        Hugging Face models (image, video, writing, captions)
+//
+// One click runs `uv sync` in ACE-Step (which brings a CUDA PyTorch that supports
+// RTX 50-series cards) and adds faster-whisper + video export to the same env. Two
+// local processes then serve everything:
+//   - ACE-Step's own API server for music (started on first use)
+//   - scripts/worker.py for images, video, writing and transcription (one model in
+//     VRAM at a time)
+const fs = require('fs');
+const path = require('path');
+const net = require('net');
+const { spawn } = require('child_process');
+const settings = require('../settings');
+
+const ACE_REF = 'main';
+const RUNTIME_VERSION = 1;
+const SCRIPTS = path.join(__dirname, '..', '..', '..', 'scripts').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+
+const root = () => path.join(settings.dir, 'runtime');
+const P = {
+  get root() { return root(); },
+  get uvDir() { return path.join(root(), 'uv'); },
+  get uv() { return path.join(root(), 'uv', process.platform === 'win32' ? 'uv.exe' : 'uv'); },
+  get ace() { return path.join(root(), 'ace-step'); },
+  get python() { return path.join(root(), 'ace-step', '.venv', process.platform === 'win32' ? 'Scripts\\python.exe' : 'bin/python'); },
+  get checkpoints() { return path.join(root(), 'checkpoints'); },
+  get models() { return path.join(root(), 'models'); },
+  get ready() { return path.join(root(), 'ready.json'); }
+};
+
+function env(extra = {}) {
+  return {
+    ...process.env,
+    UV_PYTHON_INSTALL_DIR: path.join(root(), 'python'),
+    UV_CACHE_DIR: path.join(root(), 'uv-cache'),
+    UV_PYTHON_PREFERENCE: 'only-managed',
+    HF_HOME: P.models,
+    HF_HUB_DISABLE_TELEMETRY: '1',
+    ACESTEP_CHECKPOINTS_DIR: P.checkpoints,
+    PYTHONUNBUFFERED: '1',
+    PYTHONIOENCODING: 'utf-8',
+    ...extra
+  };
+}
+
+function status() {
+  let ready = null;
+  try { ready = JSON.parse(fs.readFileSync(P.ready, 'utf8')); } catch { /* not installed */ }
+  return { installed: !!ready && ready.version === RUNTIME_VERSION && fs.existsSync(P.python), info: ready, root: root() };
+}
+
+// ---------- install ----------
+function uvAsset() {
+  const a = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+  if (process.platform === 'win32') return `uv-${a}-pc-windows-msvc.zip`;
+  if (process.platform === 'darwin') return `uv-${a}-apple-darwin.tar.gz`;
+  return `uv-${a}-unknown-linux-gnu.tar.gz`;
+}
+
+async function download(url, dest, onProgress) {
+  const r = await fetch(url, { redirect: 'follow' });
+  if (!r.ok) throw new Error(`Download failed (${r.status}): ${url}`);
+  const total = +r.headers.get('content-length') || 0;
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const out = fs.createWriteStream(dest);
+  let got = 0;
+  for await (const chunk of r.body) {
+    got += chunk.length;
+    if (!out.write(chunk)) await new Promise(res => out.once('drain', res));
+    if (onProgress) onProgress(total ? got / total : null, got);
+  }
+  await new Promise((res, rej) => out.end(err => (err ? rej(err) : res())));
+}
+
+// tar ships with Windows 10+ and reads .zip too.
+function extract(archive, dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  return exec('tar', ['-xf', archive, '-C', dir]);
+}
+
+function exec(bin, args, { cwd, extraEnv, onLine } = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(bin, args, { cwd, env: env(extraEnv), windowsHide: true });
+    let tail = '';
+    const feed = d => {
+      const s = String(d); tail = (tail + s).slice(-4000);
+      if (onLine) s.split(/\r?\n|\r/).map(x => x.trim()).filter(Boolean).forEach(onLine);
+    };
+    p.stdout.on('data', feed); p.stderr.on('data', feed);
+    p.on('error', reject);
+    p.on('close', c => (c === 0 ? resolve(tail) : reject(new Error(`${path.basename(bin)} ${args[0]} failed (${c}):\n${tail.slice(-1500)}`))));
+  });
+}
+
+function findFile(dir, name) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isFile() && e.name === name) return p;
+    if (e.isDirectory()) { const r = findFile(p, name); if (r) return r; }
+  }
+  return null;
+}
+
+// One-click install. progress({ stage, pct })
+async function install(progress, isCancelled = () => false) {
+  const tmp = path.join(root(), 'tmp');
+  fs.mkdirSync(tmp, { recursive: true });
+  const check = () => { if (isCancelled()) throw new Error('Cancelled'); };
+
+  // 1. uv
+  if (!fs.existsSync(P.uv)) {
+    const asset = uvAsset();
+    const file = path.join(tmp, asset);
+    await download(`https://github.com/astral-sh/uv/releases/latest/download/${asset}`, file, f => progress({ stage: 'Downloading uv (Python manager)', pct: f == null ? null : f * 0.05 }));
+    const x = path.join(tmp, 'uv-x');
+    await extract(file, x);
+    const bin = findFile(x, path.basename(P.uv));
+    if (!bin) throw new Error('uv archive did not contain ' + path.basename(P.uv));
+    fs.mkdirSync(P.uvDir, { recursive: true });
+    fs.copyFileSync(bin, P.uv);
+    if (process.platform !== 'win32') fs.chmodSync(P.uv, 0o755);
+  }
+  check();
+
+  // 2. ACE-Step 1.5 source
+  if (!fs.existsSync(path.join(P.ace, 'pyproject.toml'))) {
+    const file = path.join(tmp, 'ace-step.tar.gz');
+    await download(`https://codeload.github.com/ace-step/ACE-Step-1.5/tar.gz/${ACE_REF}`, file, (f, got) => progress({ stage: `Downloading ACE-Step 1.5 (${(got / 1e6).toFixed(0)} MB)`, pct: 0.05 + (f || 0) * 0.05 }));
+    const x = path.join(tmp, 'ace-x');
+    fs.rmSync(x, { recursive: true, force: true });
+    await extract(file, x);
+    const top = fs.readdirSync(x).find(n => fs.existsSync(path.join(x, n, 'pyproject.toml')));
+    if (!top) throw new Error('ACE-Step download looks wrong (no pyproject.toml).');
+    fs.renameSync(path.join(x, top), P.ace);
+  }
+  check();
+
+  // 3. Python + PyTorch (CUDA 12.8) + ACE-Step deps, all private to the app
+  let n = 0;
+  await exec(P.uv, ['sync', '--python', '3.12'], {
+    cwd: P.ace,
+    onLine: l => progress({ stage: 'Installing Python, PyTorch and AI libraries (a few GB, first time only): ' + l.slice(0, 90), pct: Math.min(0.85, 0.1 + (++n / 400) * 0.75) })
+  });
+  check();
+
+  // 4. Extras for captions and video export in the same env
+  await exec(P.uv, ['pip', 'install', '--python', P.python, 'faster-whisper>=1.1', 'imageio>=2.34', 'imageio-ffmpeg>=0.5', 'ftfy'], {
+    cwd: P.ace,
+    onLine: l => progress({ stage: 'Adding captions and video export: ' + l.slice(0, 90), pct: 0.9 })
+  });
+
+  // 5. Sanity check: can Python see the GPU?
+  progress({ stage: 'Checking the GPU from Python', pct: 0.95 });
+  const out = await exec(P.python, ['-c', 'import torch, json; print(json.dumps({"torch": torch.__version__, "cuda": torch.cuda.is_available(), "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}))']);
+  const info = JSON.parse(out.trim().split('\n').pop());
+  fs.writeFileSync(P.ready, JSON.stringify({ version: RUNTIME_VERSION, aceRef: ACE_REF, installed: new Date().toISOString(), ...info }, null, 2));
+  fs.rmSync(tmp, { recursive: true, force: true });
+  progress({ stage: 'Local AI ready', pct: 1 });
+  return info;
+}
+
+// ---------- model files on disk ----------
+function hfDir(repo) { return path.join(P.models, 'hub', 'models--' + repo.replace('/', '--')); }
+function dirSize(d) {
+  let n = 0;
+  const walk = x => { let es = []; try { es = fs.readdirSync(x, { withFileTypes: true }); } catch { return; } for (const e of es) { const p = path.join(x, e.name); if (e.isDirectory()) walk(p); else { try { n += fs.lstatSync(p).size; } catch { /* gone */ } } } };
+  walk(d); return n;
+}
+function hasModel(task, model) {
+  if (task === 'music') return fs.existsSync(path.join(P.checkpoints, model)) && fs.existsSync(path.join(P.checkpoints, 'vae'));
+  const repo = task === 'transcribe' ? `Systran/faster-whisper-${model}` : model;
+  const d = path.join(hfDir(repo), 'snapshots');
+  return fs.existsSync(d) && fs.readdirSync(d).length > 0 && !fs.existsSync(path.join(hfDir(repo), '.incomplete-marker'));
+}
+
+// Download ACE-Step models with its own downloader; show progress by folder size.
+async function downloadMusicModel(model, progress, approxGb = 10) {
+  const t = setInterval(() => { const gb = dirSize(P.checkpoints) / 1e9; progress({ stage: `Downloading music model (${gb.toFixed(1)} of ~${approxGb} GB, first time only)`, pct: Math.min(0.99, gb / approxGb) }); }, 2000);
+  try {
+    if (!fs.existsSync(path.join(P.checkpoints, 'vae'))) await exec(P.python, ['-m', 'acestep.model_downloader', '--model', 'main', '--dir', P.checkpoints], { cwd: P.ace });
+    if (!fs.existsSync(path.join(P.checkpoints, model))) await exec(P.python, ['-m', 'acestep.model_downloader', '--model', model, '--dir', P.checkpoints, '--skip-main'], { cwd: P.ace });
+  } finally { clearInterval(t); }
+}
+
+// ---------- music server (ACE-Step API) ----------
+let music = null; // { proc, port, model, ready }
+
+function freePort() {
+  return new Promise((res, rej) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); s.on('error', rej); });
+}
+
+async function musicServer(model, progress) {
+  if (music && music.model === model && music.proc.exitCode === null) { await music.ready; return music; }
+  stopMusic();
+  const port = await freePort();
+  const proc = spawn(P.python, ['-m', 'acestep.api_server'], {
+    cwd: P.ace, windowsHide: true,
+    env: env({
+      ACESTEP_API_HOST: '127.0.0.1', ACESTEP_API_PORT: String(port), ACESTEP_CONFIG_PATH: model,
+      ACESTEP_LM_BACKEND: 'pt', ACESTEP_OFFLOAD_TO_CPU: 'true', ACESTEP_TMPDIR: path.join(root(), 'tmp-music')
+    })
+  });
+  let log = '';
+  proc.stdout.on('data', d => { log = (log + d).slice(-4000); });
+  proc.stderr.on('data', d => { log = (log + d).slice(-4000); });
+  const url = `http://127.0.0.1:${port}`;
+  music = { proc, port, model, url };
+  music.ready = (async () => {
+    for (let i = 0; i < 600; i++) {
+      if (proc.exitCode !== null) throw new Error('Music engine stopped while starting:\n' + log.slice(-1200));
+      try { const r = await fetch(url + '/health', { signal: AbortSignal.timeout(2000) }); if (r.ok) return; } catch { /* starting */ }
+      if (progress) progress({ stage: `Starting the music engine (${i}s)` });
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    throw new Error('Music engine did not start in 10 minutes:\n' + log.slice(-1200));
+  })();
+  await music.ready;
+  return music;
+}
+function stopMusic() { if (music) { try { music.proc.kill(); } catch { /* gone */ } music = null; } }
+
+// ---------- worker (images, video, writing, captions) ----------
+let worker = null;
+const pending = new Map();
+let seq = 0;
+
+function startWorker() {
+  if (worker && worker.exitCode === null) return worker;
+  worker = spawn(P.python, [path.join(SCRIPTS, 'worker.py')], { cwd: P.ace, env: env(), windowsHide: true });
+  let buf = '', errTail = '';
+  worker.stdout.on('data', d => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('{')) continue;
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      const p = pending.get(m.id); if (!p) continue;
+      if (m.error) { pending.delete(m.id); p.reject(new Error(m.error)); } else if (m.done) { pending.delete(m.id); p.resolve(m.result); } else p.onEvent(m);
+    }
+  });
+  worker.stderr.on('data', d => { errTail = (errTail + d).slice(-3000); });
+  worker.on('close', code => {
+    for (const [, p] of pending) p.reject(new Error(`AI worker stopped (${code}).\n${errTail.slice(-1200)}`));
+    pending.clear(); worker = null;
+  });
+  return worker;
+}
+
+function request(op, params, onEvent = () => {}) {
+  if (!status().installed) return Promise.reject(new Error('Local AI is not installed yet. Open AI setup and click "Install local AI".'));
+  const w = startWorker();
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject, onEvent });
+    w.stdin.write(JSON.stringify({ id, op, params }) + '\n');
+  });
+}
+function cancelWorker() { if (worker) { try { worker.kill(); } catch { /* gone */ } } }
+
+function shutdown() { stopMusic(); cancelWorker(); }
+
+module.exports = { P, status, install, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };

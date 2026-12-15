@@ -1,61 +1,43 @@
-// Which open model to use for which job, by how much GPU memory you have.
-// Everything here runs locally and has a license that lets you use the output in
-// monetized videos. Picks are suggestions; you can change each one in Setup.
-//
-// Local runtimes:
-//   - Ollama   (https://ollama.com)            text: script, titles, descriptions, feedback
-//   - ComfyUI  (https://www.comfy.org)          music, images, video (workflows you export from its Templates)
-//   - faster-whisper (pip)                       transcription for captions and cutting
-// Cloud options are listed per task too, off by default.
-
+// Which open model to use for which job, by GPU memory. All of these run inside the
+// app's own runtime (no other installs) and allow commercial use of what they make.
+// Sizes are the one-time download.
 const TASKS = {
   write: {
     label: 'Writing (script, titles, descriptions, feedback)',
-    runtime: 'ollama',
     local: [
-      { id: 'qwen3:32b', minVram: 24, note: 'Best local writer that fits a 24-32 GB card. Apache 2.0.' },
-      { id: 'qwen3:14b', minVram: 12, note: 'Good quality, fast. Apache 2.0.' },
-      { id: 'qwen3:8b', minVram: 6, note: 'For smaller GPUs. Apache 2.0.' },
-      { id: 'qwen3:4b', minVram: 0, note: 'Runs on CPU. Apache 2.0.' }
+      { id: 'Qwen/Qwen3-8B', name: 'Qwen3 8B', minVram: 18, gb: 16.4, note: 'Strong writer. Apache 2.0.' },
+      { id: 'Qwen/Qwen3-4B', name: 'Qwen3 4B', minVram: 9, gb: 8.1, note: 'Good and fast. Apache 2.0.' },
+      { id: 'Qwen/Qwen3-1.7B', name: 'Qwen3 1.7B', minVram: 0, gb: 3.4, note: 'Small, runs on CPU. Apache 2.0.' }
     ],
     cloud: [{ id: 'claude-code', label: 'Claude Code (your Claude subscription, no API key)' }]
   },
   transcribe: {
-    label: 'Transcription (captions, cutting on words)',
-    runtime: 'whisper',
+    label: 'Captions and cutting on words',
     local: [
-      { id: 'large-v3', minVram: 6, note: 'Most accurate. MIT.' },
-      { id: 'medium', minVram: 4, note: 'MIT.' },
-      { id: 'small', minVram: 0, note: 'Fine on CPU. MIT.' }
+      { id: 'large-v3', name: 'Whisper large-v3', minVram: 5, gb: 3.1, note: 'Most accurate. MIT.' },
+      { id: 'small', name: 'Whisper small', minVram: 0, gb: 0.5, note: 'Fine on CPU. MIT.' }
     ],
     cloud: []
   },
   music: {
-    label: 'Music (royalty-free soundtrack)',
-    runtime: 'comfyui',
+    label: 'Music (royalty-free, made fresh for you)',
     local: [
-      { id: 'ace-step', minVram: 8, template: 'ACE-Step', note: 'ACE-Step 3.5B, songs or instrumentals up to 4 min. Apache 2.0: you own the output, no royalties.' }
+      { id: 'acestep-v15-xl-turbo', name: 'ACE-Step 1.5 XL Turbo', minVram: 20, gb: 19, note: 'Best quality, full songs in seconds. MIT: the music is yours, no royalties.' },
+      { id: 'acestep-v15-turbo', name: 'ACE-Step 1.5 Turbo', minVram: 4, gb: 10, note: 'Fast, runs on most GPUs. MIT: the music is yours, no royalties.' }
     ],
-    cloud: [{ id: 'elevenlabs-music', label: 'ElevenLabs Music (cleared for commercial use on paid plans)', key: 'elevenlabs' }],
-    avoid: 'MusicGen and Stable Audio Open weights carry non-commercial or revenue-capped licenses, so they are not offered for monetized videos.'
+    cloud: [{ id: 'elevenlabs-music', label: 'ElevenLabs Music (cleared for commercial use on paid plans)', key: 'elevenlabs' }]
   },
   image: {
-    label: 'Images (thumbnails, popups, stills for video)',
-    runtime: 'comfyui',
+    label: 'Images (thumbnails, popups, stills)',
     local: [
-      { id: 'flux-schnell', minVram: 12, template: 'Flux Schnell', note: 'FLUX.1 [schnell] fp8. Apache 2.0.' },
-      { id: 'sdxl', minVram: 8, template: 'SDXL', note: 'SDXL base. OpenRAIL++, commercial use allowed.' }
+      { id: 'Tongyi-MAI/Z-Image-Turbo', name: 'Z-Image Turbo', minVram: 12, gb: 21, note: 'Photoreal, readable text, 9 steps. Apache 2.0.' }
     ],
-    cloud: [{ id: 'replicate-image', label: 'Replicate (any image model)', key: 'replicate' }],
-    avoid: 'FLUX.1 [dev] is non-commercial, so it is not suggested.'
+    cloud: [{ id: 'replicate-image', label: 'Replicate (any image model)', key: 'replicate' }]
   },
   video: {
     label: 'AI video (b-roll, scenes, animating photos)',
-    runtime: 'comfyui',
     local: [
-      { id: 'wan2.2-a14b', minVram: 30, template: 'Wan 2.2 14B (text or image to video)', fps: 16, note: 'Best quality. Fits a 32 GB card (RTX 5090). Apache 2.0.' },
-      { id: 'wan2.2-ti2v-5b', minVram: 12, template: 'Wan 2.2 5B (text/image to video)', fps: 24, note: '720p, 24 fps. Good on a 24 GB card (RTX 3090 Ti). Apache 2.0.' },
-      { id: 'ltx-video', minVram: 12, template: 'LTX-Video', fps: 24, note: 'Very fast drafts. LTX open-weights license (free under $10M revenue).' }
+      { id: 'Wan-AI/Wan2.2-TI2V-5B-Diffusers', name: 'Wan 2.2 5B (720p, 24 fps)', minVram: 16, gb: 25, fps: 24, note: 'Text or photo to video. Apache 2.0. A few minutes per 5 s clip.' }
     ],
     cloud: [
       { id: 'luma', label: 'Luma Dream Machine', key: 'luma' },
@@ -64,7 +46,6 @@ const TASKS = {
   }
 };
 
-// Pick the best local model per task for the biggest GPU found.
 function recommend(vramGb) {
   const out = {};
   for (const [task, t] of Object.entries(TASKS)) {
@@ -73,5 +54,6 @@ function recommend(vramGb) {
   }
   return out;
 }
+const modelInfo = (task, id) => TASKS[task].local.find(m => m.id === id) || {};
 
-module.exports = { TASKS, recommend };
+module.exports = { TASKS, recommend, modelInfo };

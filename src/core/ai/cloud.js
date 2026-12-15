@@ -1,7 +1,7 @@
 // Optional cloud providers. Off unless you pick them in Setup and add a key.
 const fs = require('fs');
 const path = require('path');
-const { uniq } = require('./comfyui');
+const { uniq } = require('../util');
 
 async function download(url, dest) {
   const r = await fetch(url);
