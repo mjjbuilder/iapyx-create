@@ -30,7 +30,7 @@ const TASKS = {
   image: {
     label: 'Images (thumbnails, popups, stills)',
     local: [
-      { id: 'Tongyi-MAI/Z-Image-Turbo', name: 'Z-Image Turbo', minVram: 12, gb: 21, note: 'Photoreal, readable text, 9 steps. Apache 2.0.' }
+      { id: 'Tongyi-MAI/Z-Image-Turbo', name: 'Z-Image Turbo', minVram: 12, gb: 31, note: 'Photoreal, readable text, 9 steps. Apache 2.0.' }
     ],
     cloud: [{ id: 'replicate-image', label: 'Replicate (any image model)', key: 'replicate' }]
   },

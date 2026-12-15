@@ -60,7 +60,7 @@ function job(kind, fn) {
   const id = kind + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const state = { cancelled: false, cancel: null };
   jobs.set(id, state);
-  const progress = p => send('job', { id, kind, ...p });
+  const progress = p => send('job', { ...p, id, kind }); // p may carry the worker's own id: ours wins
   progress({ stage: 'Starting', pct: 0 });
   Promise.resolve()
     .then(() => fn(progress, state))

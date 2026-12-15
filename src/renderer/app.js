@@ -86,7 +86,7 @@ const SYSTEM = `You are the writing partner inside Iapyx Create, a video studio 
 async function aiWrite(task, out, { context = true } = {}) {
   const box = typeof out === 'string' ? $(out) : out;
   if (box) box.textContent = '';
-  const messages = [{ role: 'system', content: SYSTEM }, { role: 'user', content: (context ? contextBlock() + '\n\n' : '') + task }];
+  const messages = [{ role: 'system', content: SYSTEM + (context ? `\n\nThe creator's project, for reference only (do not repeat or continue it):\n<project>\n${contextBlock()}\n</project>` : '') }, { role: 'user', content: task }];
   const r = await runJob('ai:write', [S.dir, messages], { onToken: t => { if (box) { box.textContent += t; box.scrollTop = 1e9; } } });
   const text = (r.text || '').trim();
   if (box) box.textContent = text;
@@ -161,7 +161,7 @@ function renderAssistant() {
     el.dataset.ready = 1;
     $('#as-mode').onchange = e => { S.assistant.mode = e.target.value; renderAssistant(); };
     $('#as-send').onclick = sendAssistant;
-    $('#as-clear').onclick = () => { S.assistant.msgs = []; S.assistant.fresh = true; drawMsgs(); };
+    $('#as-clear').onclick = () => { if (S.assistant.busy) return toast('Wait for the answer, or cancel it in the bar at the bottom first', true); S.assistant.msgs = []; S.assistant.fresh = true; drawMsgs(); };
     $('#as-in').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendAssistant(); });
   }
   $('#as-mode').value = mode;
@@ -198,8 +198,8 @@ async function sendAssistant() {
       await reload(); // Claude may have edited project files
     } else {
       const history = S.assistant.msgs.filter(m => m !== reply && m.role !== 'tool').map(m => ({ role: m.role, content: m.content }));
-      history[history.length - 1].content = contextBlock() + '\n\n' + history[history.length - 1].content;
-      const r = await runJob('ai:write', [S.dir, [{ role: 'system', content: SYSTEM }, ...history]], {
+      const sys = SYSTEM + `\n\nYou are chatting with the creator. Reply to their latest message directly and conversationally. Below is their project for reference only: do not repeat, continue or rewrite it unless they ask.\n\n<project>\n${contextBlock()}\n</project>`;
+      const r = await runJob('ai:write', [S.dir, [{ role: 'system', content: sys }, ...history]], {
         onToken: t => { if (reply.status) { reply.status = ''; reply.content = ''; } reply.content += t; drawMsgs(); },
         onProgress: j => { if (j.stage && (!reply.content || reply.status)) { reply.status = j.stage; reply.content = j.stage + (j.pct ? ` ${Math.round(j.pct * 100)}%` : '') + '…'; drawMsgs(); } }
       });

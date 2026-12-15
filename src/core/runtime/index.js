@@ -328,19 +328,30 @@ function startWorker() {
   return w;
 }
 
+const OP_LABELS = { write: 'writing', preload_write: 'the writing model to load', image: 'an image', video: 'a video clip', transcribe: 'captions', download: 'a model download' };
+
 function request(op, params, onEvent = () => {}) {
   if (!status().installed) return Promise.reject(new Error('Local AI is not installed yet. Open AI setup and click "Install local AI".'));
   const w = startWorker();
   const id = ++seq;
-  if (!w.ready) onEvent({ stage: 'Starting local AI (loading PyTorch)', pct: 0.02 });
+  const ahead = [...pending.values()].filter(p => p.w === w).map(p => p.label);
+  if (ahead.length) onEvent({ stage: `Waiting for ${ahead[0]}${ahead[0].endsWith('load') ? '' : ' to finish'}` });
+  else if (!w.ready) onEvent({ stage: 'Starting local AI (loading PyTorch)', pct: 0.02 });
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject, onEvent, w });
+    pending.set(id, { resolve, reject, onEvent, w, label: OP_LABELS[op] || op });
     w.stdin.write(JSON.stringify({ id, op, params }) + '\n');
   });
 }
 // Start the worker in the background at launch so PyTorch is already imported
 // when the first AI task comes in.
-function warm() { if (status().installed) { try { startWorker(); } catch { /* shown on first use */ } } }
+function warm() {
+  if (!status().installed) return;
+  // Before Dec 2026 models went to the Hugging Face cache (models/hub), which needs symlinks on
+  // Windows and failed; models now live in plain folders, so that old cache is unused duplicate data.
+  const legacy = path.join(P.models, 'hub');
+  if (fs.existsSync(legacy)) fs.rm(legacy, { recursive: true, force: true }, () => {});
+  try { startWorker(); } catch { /* shown on first use */ }
+}
 function cancelWorker() { if (worker) { try { worker.kill(); } catch { /* gone */ } } }
 
 function shutdown() { stopMusic(); cancelWorker(); }
