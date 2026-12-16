@@ -80,6 +80,8 @@ VIEWS.setup = async el => {
   <div class="card"><h3>Cloud keys (optional)</h3>
     <label class="block">Replicate<input type="password" data-s="keys.replicate" value="${esc(s.keys.replicate)}"></label><br>
     <label class="block">ElevenLabs<input type="password" data-s="keys.elevenlabs" value="${esc(s.keys.elevenlabs)}"></label><br>
+    <label class="block">Hugging Face token (only for Stable Audio 3)<input type="password" data-s="keys.huggingface" value="${esc(s.keys.huggingface || '')}" placeholder="hf_…"></label>
+    <p class="small muted">Stable Audio 3 is free but gated. Once: sign in to Hugging Face, click Agree on <a href="#" data-ext="https://huggingface.co/stabilityai/stable-audio-3-medium">Stable Audio 3 Medium</a> and on <a href="#" data-ext="https://huggingface.co/google/t5gemma-b-b-ul2">Google T5Gemma</a> (its text encoder), then make a read token at <a href="#" data-ext="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</a> and paste it here.</p><br>
     <label class="block">Luma<input type="password" data-s="keys.luma" value="${esc(s.keys.luma)}"></label>
     <p class="small muted">Keys are stored only on this PC, in ${esc(s.userData)}.</p></div></div>
   <div class="row"><button id="setup-done">${s.setupDone ? 'Save' : 'Finish setup'}</button><button class="ghost" id="setup-refresh">Re-check</button></div>`;

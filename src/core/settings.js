@@ -19,7 +19,7 @@ const DEFAULTS = {
     image: { backend: 'local', model: 'Tongyi-MAI/Z-Image-Turbo' },
     video: { backend: 'local', model: 'Wan-AI/Wan2.2-TI2V-5B-Diffusers', fps: 24, steps: 40 }
   },
-  keys: { replicate: '', elevenlabs: '', luma: '' },
+  keys: { replicate: '', elevenlabs: '', luma: '', huggingface: '' },
   cloudModels: {
     replicateImage: 'black-forest-labs/flux-schnell',
     replicateVideo: 'wan-video/wan-2.2-t2v-fast',

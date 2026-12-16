@@ -68,6 +68,7 @@ function env(extra = {}) {
     HF_HOME: P.models,
     IAPYX_MODELS: P.models,
     HF_HUB_DISABLE_SYMLINKS_WARNING: '1',
+    ...(settings.get().keys && settings.get().keys.huggingface ? { HF_TOKEN: settings.get().keys.huggingface } : {}),
     HF_HUB_DISABLE_TELEMETRY: '1',
     ACESTEP_CHECKPOINTS_DIR: P.checkpoints,
     PYTHONUNBUFFERED: '1',
@@ -243,6 +244,7 @@ function dirSize(d) {
   walk(d); return n;
 }
 function hasModel(task, model) {
+  if (task === 'music' && model.includes('/')) return fs.existsSync(path.join(hfDir(model), '.iapyx-complete'));
   if (task === 'music') return fs.existsSync(path.join(P.checkpoints, model)) && fs.existsSync(path.join(P.checkpoints, 'vae'));
   const repo = task === 'transcribe' ? `Systran/faster-whisper-${model}` : model;
   return fs.existsSync(path.join(hfDir(repo), '.iapyx-complete'));
@@ -344,7 +346,8 @@ function request(op, params, onEvent = () => {}) {
   else if (!w.ready) onEvent({ stage: 'Starting local AI (loading PyTorch)', pct: 0.02 });
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject, onEvent, w, label: OP_LABELS[op] || op });
-    w.stdin.write(JSON.stringify({ id, op, params }) + '\n');
+    const hf = (settings.get().keys || {}).huggingface;
+    w.stdin.write(JSON.stringify({ id, op, params: hf ? { ...params, hf_token: hf } : params }) + '\n');
   });
 }
 // Start the worker in the background at launch so PyTorch is already imported
@@ -374,6 +377,16 @@ async function ensurePyPackage(mod, spec, progress) {
   try { await exec(P.python, ['-c', `import ${mod}`], { cwd: root() }); return; } catch { /* install it */ }
   if (progress) progress({ stage: `Adding ${spec} (one time)`, pct: null });
   await exec(P.uv, ['pip', 'install', '--python', P.python, '--break-system-packages', spec], { cwd: root() });
+}
+
+// Stable Audio 3 (music) runs in the worker through stable-audio-tools. Its own pins would
+// downgrade libraries ACE-Step needs, so install it and its few extra pure-Python deps
+// without dependency resolution; everything else it uses is already in the runtime.
+async function ensureStableAudio(progress) {
+  try { await exec(P.python, ['-c', 'import stable_audio_tools, alias_free_torch, einops_exts, torchsde, nnAudio'], { cwd: root() }); return; } catch { /* install */ }
+  if (progress) progress({ stage: 'Adding Stable Audio 3 support (one time)', pct: null });
+  await exec(P.uv, ['pip', 'install', '--python', P.python, '--break-system-packages', '--no-deps',
+    'stable-audio-tools==0.0.20', 'alias-free-torch==0.0.6', 'einops-exts==0.0.4', 'torchsde==0.2.6', 'trampoline==0.1.2', 'nnAudio==0.3.4'], { cwd: root() });
 }
 
 // YouTube needs a JavaScript runtime: use Node if it's installed, else Electron's built-in Node.
@@ -417,4 +430,4 @@ function cancelWorker() { if (worker) { try { worker.kill(); } catch { /* gone *
 
 function shutdown() { stopMusic(); cancelWorker(); }
 
-module.exports = { P, status, install, warm, unloadWorker, fetchSongAudio, legacyCache, removeLegacyCache, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };
+module.exports = { P, status, install, warm, unloadWorker, fetchSongAudio, ensureStableAudio, legacyCache, removeLegacyCache, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };

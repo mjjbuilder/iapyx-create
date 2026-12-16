@@ -81,6 +81,7 @@ async function transcribe(file, outJson, onProgress) {
 // ---------- download a model ahead of time ----------
 async function downloadModel(task, model, onProgress) {
   const info = modelInfo(task, model);
+  if (task === 'music' && model.includes('/')) { await runtime.ensureStableAudio(onProgress); return runtime.request('download', { repo: model, gb: info.gb, label: info.name || model }, onProgress); }
   if (task === 'music') return runtime.downloadMusicModel(model, onProgress, info.gb);
   const repo = task === 'transcribe' ? `Systran/faster-whisper-${model}` : model;
   return runtime.request('download', { repo, gb: info.gb, label: info.name || model }, onProgress);
@@ -147,7 +148,10 @@ async function musicTask(srv, body, files, { label, onProgress, isCancelled, onF
 // "Listen" to a song: ACE-Step's own music model describes it (style caption, BPM, key, meter).
 async function analyzeMusic(file, { onProgress, isCancelled } = {}) {
   const s = await normalized();
-  const srv = await musicEngine(s.ai.music, onProgress);
+  // Listening always uses ACE-Step's music understanding, whichever model makes the music.
+  let cfg = s.ai.music;
+  if (cfg.model.includes('/')) cfg = { ...cfg, model: ['acestep-v15-xl-turbo', 'acestep-v15-turbo'].find(m => runtime.hasModel('music', m)) || 'acestep-v15-turbo' };
+  const srv = await musicEngine(cfg, onProgress);
   const [res] = await musicTask(srv, { full_analysis_only: true, task_type: 'text2music', lm_backend: 'pt' }, { src_audio: await asWav(file) }, { label: 'Listening', onProgress, isCancelled });
   if (!res) throw new Error('The music engine could not analyze that file.');
   return { prompt: res.prompt || '', bpm: res.bpm || null, keyscale: res.keyscale || '', timesignature: res.timesignature || '', genre: res.genre || '' };
@@ -203,6 +207,20 @@ async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
   return out;
 }
 
+// Stable Audio 3 runs in the shared worker. The ACE-Step server is stopped first to free the GPU.
+async function localMusicSA3(cfg, params, outDir, name, onProgress) {
+  runtime.stopMusic();
+  await runtime.ensureStableAudio(onProgress);
+  const ref = params.reference && params.reference.file && fs.existsSync(params.reference.file) ? params.reference : null;
+  const r = await runtime.request('music_sa3', {
+    model: cfg.model, gb: modelInfo('music', cfg.model).gb, prompt: params.prompt,
+    seconds: Math.max(5, Math.min(380, +params.seconds || 120)),
+    init_audio: ref ? await asWav(ref.file) : null, strength: ref ? +ref.strength || 0.5 : null,
+    out: path.join(outDir, name + '.wav')
+  }, onProgress);
+  return r.files;
+}
+
 // ---------- generation: music / image / video ----------
 // params: { prompt, negative, lyrics, seconds, aspect, imageFile, name }
 async function generate(task, params, outDir, { onProgress, isCancelled } = {}) {
@@ -211,6 +229,7 @@ async function generate(task, params, outDir, { onProgress, isCancelled } = {}) 
   const name = (params.name || task).replace(/[^\w-]+/g, '_').slice(0, 40) + '_' + Date.now().toString(36);
   if (cfg.backend === 'local') {
     const info = modelInfo(task, cfg.model);
+    if (task === 'music' && cfg.model.includes('/')) return localMusicSA3(cfg, params, outDir, name, onProgress);
     if (task === 'music') return localMusic(cfg, params, outDir, name, onProgress, isCancelled);
     if (task === 'image') return (await runtime.request('image', { model: cfg.model, gb: info.gb, prompt: params.prompt, aspect: params.aspect, out: path.join(outDir, name + '.png') }, onProgress)).files;
     if (task === 'video') {

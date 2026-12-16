@@ -23,6 +23,7 @@ const TASKS = {
   music: {
     label: 'Music (royalty-free, made fresh for you)',
     local: [
+      { id: 'stabilityai/stable-audio-3-medium', name: 'Stable Audio 3 Medium', minVram: 10, gb: 10, noAuto: true, needsHf: true, note: 'Best open model for instrumentals; trained on licensed audio. Free under $1M/yr revenue (Stability Community License). Needs a Hugging Face token.' },
       { id: 'acestep-v15-xl-sft', name: 'ACE-Step 1.5 XL SFT (highest quality)', minVram: 20, gb: 19, noAuto: true, note: 'Most detailed and follows the prompt best; 50 steps, so several times slower than Turbo. MIT.' },
       { id: 'acestep-v15-xl-turbo', name: 'ACE-Step 1.5 XL Turbo', minVram: 20, gb: 19, note: 'Great quality, full songs in seconds. MIT: the music is yours, no royalties.' },
       { id: 'acestep-v15-turbo', name: 'ACE-Step 1.5 Turbo', minVram: 4, gb: 10, note: 'Fast, runs on most GPUs. MIT: the music is yours, no royalties.' }

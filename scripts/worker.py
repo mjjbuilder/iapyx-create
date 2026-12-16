@@ -261,6 +261,91 @@ def op_transcribe(rid, p):
     return {"segments": len(segs), "language": info.language}
 
 
+def _localize_encoders(rid, node, own_repo, own_dir):
+    """Point any Hugging Face text encoder named in a model config at a plain local folder
+    (downloaded once, no symlinks) instead of letting transformers use the HF cache."""
+    if isinstance(node, dict):
+        if node.get("type") and isinstance(node.get("config"), dict):
+            c = node["config"]
+            if node["type"] == "t5gemma" and not c.get("model_path"):
+                src = c.get("repo_id") or c.get("model_name") or ("google/t5gemma-b-b-ul2" if node.get("type") == "t5gemma" else None)
+                if isinstance(src, str) and "/" in src:
+                    c["model_path"] = own_dir if src == own_repo else ensure_download(rid, src, 1.2, "text encoder")
+                    c.pop("repo_id", None)
+        for v in node.values():
+            _localize_encoders(rid, v, own_repo, own_dir)
+    elif isinstance(node, list):
+        for v in node:
+            _localize_encoders(rid, v, own_repo, own_dir)
+
+
+def op_music_sa3(rid, p):
+    """Stable Audio 3 (stabilityai/stable-audio-3-medium): instrumental music from text,
+    optionally starting from a reference recording (audio-to-audio)."""
+    if p.get("hf_token"):
+        os.environ["HF_TOKEN"] = p["hf_token"]
+    repo = p.get("model", "stabilityai/stable-audio-3-medium")
+    try:
+        d = ensure_download(rid, repo, p.get("gb", 9), "Stable Audio 3")
+    except Exception as e:
+        if "401" in str(e) or "403" in str(e) or "gated" in str(e).lower():
+            raise RuntimeError("Stable Audio 3 needs a one-time license acceptance on Hugging Face. "
+                               "Open AI setup > Music for the two links and the token box.") from e
+        raise
+
+    def load():
+        from stable_audio_tools.models.factory import create_model_from_config
+        from stable_audio_tools.models.utils import load_ckpt_state_dict
+        with open(os.path.join(d, "model_config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        _localize_encoders(rid, cfg, repo, d)
+        send(id=rid, stage="Loading Stable Audio 3 onto the GPU", pct=0.5)
+        model = create_model_from_config(cfg)
+        ck = os.path.join(d, "model.safetensors")
+        if not os.path.exists(ck):
+            ck = os.path.join(d, "model.ckpt")
+        model.load_state_dict(load_ckpt_state_dict(ck))
+        model = model.to(DEVICE)
+        if CUDA:
+            model = model.to(torch.float16)
+        model.eval()
+        return model, cfg
+
+    try:
+        model, cfg = cached("sa3:" + repo, load)
+    except Exception as e:
+        if "401" in str(e) or "403" in str(e) or "gated" in str(e).lower():
+            raise RuntimeError("Stable Audio 3's text encoder (Google T5Gemma) also needs its license accepted on Hugging Face. "
+                               "Open AI setup > Music for the links.") from e
+        raise
+    sr = int(cfg["sample_rate"])
+    secs = float(max(5, min(380, p.get("seconds") or 120)))
+    from stable_audio_tools.inference.generation import generate_diffusion_cond_inpaint
+    seed = int(p.get("seed") or time.time()) % (2**31 - 1)
+    kw = dict(steps=int(p.get("steps") or 8), cfg_scale=float(p.get("cfg") or 1.0),
+              conditioning=[{"prompt": p["prompt"], "seconds_total": secs}],
+              sample_size=int(cfg["sample_size"]), sampler_type="pingpong", device=DEVICE, seed=seed)
+    if p.get("init_audio"):
+        # Start from the reference: lower noise keeps more of it.
+        import soundfile as sf
+        audio, in_sr = sf.read(p["init_audio"], dtype="float32", always_2d=True)
+        t = torch.from_numpy(audio.T.copy())
+        kw["init_audio"] = (in_sr, t)
+        kw["init_noise_level"] = float(max(0.05, min(1.0, 1.0 - 0.85 * float(p.get("strength") or 0.5))))
+    send(id=rid, stage="Composing", pct=0.6)
+    with torch.inference_mode():
+        out = generate_diffusion_cond_inpaint(model, **kw)
+    out = out.to(torch.float32)
+    out = out.reshape(out.shape[1], -1) if out.shape[0] == 1 else out.permute(1, 0, 2).reshape(out.shape[1], -1)
+    out = out[:, : int(secs * sr)]
+    peak = out.abs().max().clamp(min=1e-8)
+    out = (out / peak * 0.95).cpu().numpy().T
+    import soundfile as sf
+    os.makedirs(os.path.dirname(p["out"]), exist_ok=True)
+    sf.write(p["out"], out, sr, subtype="PCM_16")
+    return {"files": [p["out"]], "seed": seed}
+
+
 def op_info(rid, p):
     return {"cuda": CUDA, "vram_gb": round(VRAM_GB, 1), "torch": torch.__version__,
             "gpu": torch.cuda.get_device_name(0) if CUDA else None}
@@ -283,6 +368,8 @@ def main():
         req = json.loads(line)
         rid = req.get("id")
         try:
+            if (req.get("params") or {}).get("hf_token"):
+                os.environ["HF_TOKEN"] = req["params"]["hf_token"]
             fn = OPS[req["op"]]
             result = fn(rid, req.get("params") or {})
             send(id=rid, done=True, result=result)
