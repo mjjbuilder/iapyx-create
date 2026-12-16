@@ -5,6 +5,7 @@ const TASKS = {
   write: {
     label: 'Writing (script, titles, descriptions, feedback)',
     local: [
+      { id: 'Qwen/Qwen3-14B', name: 'Qwen3 14B', minVram: 30, gb: 29.5, noAuto: true, note: 'Stronger writer for 32 GB cards; a small part runs on the CPU, so a bit slower. Apache 2.0.' },
       { id: 'Qwen/Qwen3-8B', name: 'Qwen3 8B', minVram: 18, gb: 16.4, note: 'Strong writer. Apache 2.0.' },
       { id: 'Qwen/Qwen3-4B', name: 'Qwen3 4B', minVram: 9, gb: 8.1, note: 'Good and fast. Apache 2.0.' },
       { id: 'Qwen/Qwen3-1.7B', name: 'Qwen3 1.7B', minVram: 0, gb: 3.4, note: 'Small, runs on CPU. Apache 2.0.' }
@@ -49,7 +50,7 @@ const TASKS = {
 function recommend(vramGb) {
   const out = {};
   for (const [task, t] of Object.entries(TASKS)) {
-    const fit = t.local.find(m => vramGb >= m.minVram) || t.local[t.local.length - 1];
+    const fit = t.local.find(m => !m.noAuto && vramGb >= m.minVram) || t.local[t.local.length - 1];
     out[task] = { backend: 'local', model: fit.id };
   }
   return out;

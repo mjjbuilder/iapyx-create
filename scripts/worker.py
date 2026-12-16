@@ -127,7 +127,11 @@ def load_writer(rid, p):
     def load():
         send(id=rid, stage="Loading the writing model onto the GPU", pct=0.5)
         tok = AutoTokenizer.from_pretrained(repo)
-        model = AutoModelForCausalLM.from_pretrained(repo, torch_dtype=torch.bfloat16 if CUDA else torch.float32, device_map=DEVICE)
+        kw = dict(torch_dtype=torch.bfloat16 if CUDA else torch.float32, device_map=DEVICE)
+        if CUDA and p.get("gb", 0) > VRAM_GB - 6:
+            # Bigger than the GPU can hold with room to spare: keep what fits on the GPU, rest in RAM.
+            kw.update(device_map="auto", max_memory={0: f"{max(4, int(VRAM_GB - 5))}GiB", "cpu": "64GiB"})
+        model = AutoModelForCausalLM.from_pretrained(repo, **kw)
         return tok, model
 
     return cached("write:" + repo, load)

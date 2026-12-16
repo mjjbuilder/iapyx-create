@@ -69,7 +69,7 @@ async function warmup() {
   if (!runtime.status().installed) return;
   runtime.warm();
   const cfg = s.ai.write;
-  if (cfg.backend === 'local' && runtime.hasModel('write', cfg.model)) runtime.request('preload_write', { model: cfg.model }).catch(() => {});
+  if (cfg.backend === 'local' && runtime.hasModel('write', cfg.model)) runtime.request('preload_write', { model: cfg.model, gb: modelInfo('write', cfg.model).gb }).catch(() => {});
 }
 
 // ---------- transcription ----------
