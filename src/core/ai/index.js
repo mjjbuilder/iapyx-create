@@ -167,7 +167,7 @@ async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
     prompt: params.prompt,
     lyrics: params.lyrics && params.lyrics.trim() ? params.lyrics : '[Instrumental]',
     audio_duration: Math.max(10, Math.min(600, +params.seconds || 120)),
-    audio_format: 'mp3', batch_size: 1, inference_steps: /sft|base/.test(cfg.model) ? 50 : 8, guidance_scale: 7.0,
+    audio_format: 'flac', batch_size: 1, inference_steps: /sft|base/.test(cfg.model) ? 50 : 8, guidance_scale: 7.0,
     thinking: cfg.planner !== false, use_cot_caption: false, use_random_seed: true, lm_backend: 'pt'
   };
   // Tempo and key written in the prompt go into the real fields too; otherwise the song
@@ -199,7 +199,7 @@ async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
   for (const res of results) {
     if (!res || !res.file) continue;
     const data = Buffer.from(await (await fetch(srv.url + res.file)).arrayBuffer());
-    const dest = uniq(path.join(outDir, `${name}.mp3`));
+    const dest = uniq(path.join(outDir, `${name}.flac`));
     fs.writeFileSync(dest, data);
     out.push(dest);
   }
