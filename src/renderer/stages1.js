@@ -79,6 +79,8 @@ function playlistGroups(list) {
     if (same) { g.items.push(i); g.oldest = t.created || g.oldest; return; }
     out.push({ label: t.batchLabel || (t.prompt ? 'Generated' : 'Imported'), batch: t.batch, prompt: t.prompt, created: t.created, oldest: t.created, items: [i] });
   });
+  // inside a group, play order: 1 of n first
+  for (const g of out) g.items.reverse();
   return out;
 }
 function upsertTrack(list, t) {
@@ -128,7 +130,7 @@ VIEWS.music = async el => {
   </div><div>
     <div class="card"><h3>Playlist</h3><p class="small muted">Plays in the bar at the bottom on every page. Star the ones that fit, then add them to the video.</p>
     ${playlistGroups(p.playlist).map(g => `<div class="small muted" style="margin:12px 0 4px;text-transform:uppercase;letter-spacing:.04em">${esc(g.label)} · ${esc(whenLabel(g.created))}</div>
-    <div class="list">${g.items.map((i, gi) => { const t = p.playlist[i]; return `<div class="item ${S.nowPlaying === t.src ? 'sel' : ''}"><button class="ghost tiny" data-play="${i}">▶</button><span class="grow" style="min-width:0;white-space:normal" title="${esc(t.prompt || '')}"><a href="#" data-rename="${i}" title="Click to rename" style="color:inherit;text-decoration:none;font-weight:600">${esc(trackTitle(t, g.items.length - gi, g.items.length))}</a>
+    <div class="list">${g.items.map((i, gi) => { const t = p.playlist[i]; return `<div class="item ${S.nowPlaying === t.src ? 'sel' : ''}"><button class="ghost tiny" data-play="${i}">▶</button><span class="grow" style="min-width:0;white-space:normal" title="${esc(t.prompt || '')}"><a href="#" data-rename="${i}" title="Click to rename" style="color:inherit;text-decoration:none;font-weight:600">${esc(trackTitle(t, gi + 1, g.items.length))}</a>
       <div class="small muted">${esc(timeLabel(t.created))}${t.seconds ? ' · ' + clock(t.seconds) : ''}${t.reference ? ' · ref: ' + esc(t.reference) : ''}</div>
       ${t.prompt ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.prompt)}</div>` : ''}
       <div class="row" style="margin-top:4px;gap:6px">${[1, 2, 3].map(n => `<span class="star ${t.rating >= n ? 'on' : ''}" data-rate="${i}:${n}">★</span>`).join('')}
