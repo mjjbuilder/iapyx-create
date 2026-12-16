@@ -60,6 +60,26 @@ function musicCaption(prompt, noDrums) {
   const kept = prompt.split(',').map(t => t.replace(RHYTHM_WORDS, '').replace(/\s+/g, ' ').trim()).filter(t => t && !/^(style|production)$/i.test(t));
   return [...kept, 'beatless', 'rubato', 'free time', 'ambient', 'cinematic film score', 'intimate'].join(', ');
 }
+// ---- playlist display: newest first, grouped by the batch that made them ----
+function timeLabel(ms) { if (!ms) return 'unknown time'; return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+function whenLabel(ms) {
+  if (!ms) return 'earlier';
+  const d = new Date(ms), now = new Date(), day = 864e5;
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayPart = ms >= startToday ? 'Today' : ms >= startToday - day ? 'Yesterday' : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${dayPart}, ${timeLabel(ms)}`;
+}
+function trackTitle(t) { return t.label || (t.title && !/^track_[a-z0-9]+(\.\w+)?$/i.test(t.title) ? t.title : 'Track'); }
+function playlistGroups(list) {
+  const groups = new Map();
+  list.map((t, i) => i).sort((a, b) => (list[b].created || 0) - (list[a].created || 0)).forEach(i => {
+    const t = list[i];
+    const key = t.batch || (t.prompt ? 'p:' + t.prompt : 'imported');
+    if (!groups.has(key)) groups.set(key, { label: t.batchLabel || (t.prompt ? 'Generated' : 'Imported'), created: t.created, items: [] });
+    groups.get(key).items.push(i);
+  });
+  return [...groups.values()];
+}
 function scriptWords() { return (S.docs['script.md'] || '').replace(/[#>*_\-\[\]]/g, ' ').split(/\s+/).filter(Boolean).length; }
 function scriptHash() { let h = 0; for (const c of (S.docs['script.md'] || '').trim()) h = (h * 31 + c.charCodeAt(0)) | 0; return h; }
 VIEWS.music = async el => {
@@ -70,7 +90,9 @@ VIEWS.music = async el => {
   if (p.refStrength == null) p.refStrength = 0.3;
   const files = await call('project:assets', S.dir, 'music');
   // anything in assets/music that isn't on the playlist yet (e.g. imported by hand)
-  for (const f of files) if (f.kind === 'audio' && !p.playlist.some(t => abs(t.src) === f.path)) p.playlist.push({ src: rel(f.path), title: f.name, rating: 0 });
+  for (const f of files) if (f.kind === 'audio' && !p.playlist.some(t => abs(t.src) === f.path)) p.playlist.push({ src: rel(f.path), title: f.name, rating: 0, created: f.mtime });
+  // older entries have no time: use the file's
+  for (const t of p.playlist) if (!t.created) { const f = files.find(x => x.path === abs(t.src)); if (f) t.created = f.mtime; }
   setPlaylist(p.playlist);
   const cfg = S.settings.ai.music;
   el.innerHTML = head('Music', 'The soundtrack follows your script. All generated music is royalty-free.') + `
@@ -100,9 +122,12 @@ VIEWS.music = async el => {
       <p class="small muted" style="margin-top:8px">${cfg.backend === 'local' ? 'ACE-Step is Apache 2.0: you own what it makes and can monetize it.' : 'ElevenLabs Music is cleared for commercial use on paid plans.'} Imported tracks are your responsibility to license.</p></div>
   </div><div>
     <div class="card"><h3>Playlist</h3><p class="small muted">Plays in the bar at the bottom on every page. Star the ones that fit, then add them to the video.</p>
-    <div class="list">${p.playlist.map((t, i) => `<div class="item"><button class="ghost tiny" data-play="${i}">▶</button><span class="grow" title="${esc(t.prompt || '')}">${esc(t.title || base(t.src))}<div class="small muted">${esc((t.prompt || '').slice(0, 80))}</div></span>
-      ${[1, 2, 3].map(n => `<span class="star ${t.rating >= n ? 'on' : ''}" data-rate="${i}:${n}">★</span>`).join('')}
-      <button class="ghost tiny" data-use="${i}">Use in video</button></div>`).join('') || '<p class="muted">Nothing yet.</p>'}</div></div>
+    ${playlistGroups(p.playlist).map(g => `<div class="small muted" style="margin:12px 0 4px;text-transform:uppercase;letter-spacing:.04em">${esc(g.label)} · ${esc(whenLabel(g.created))}</div>
+    <div class="list">${g.items.map(i => { const t = p.playlist[i]; return `<div class="item ${S.nowPlaying === t.src ? 'sel' : ''}"><button class="ghost tiny" data-play="${i}">▶</button><span class="grow" style="min-width:0;white-space:normal" title="${esc(t.prompt || '')}"><a href="#" data-rename="${i}" title="Click to rename" style="color:inherit;text-decoration:none;font-weight:600">${esc(trackTitle(t))}</a>
+      <div class="small muted">${esc(timeLabel(t.created))}${t.seconds ? ' · ' + clock(t.seconds) : ''}${t.reference ? ' · ref: ' + esc(t.reference) : ''}</div>
+      ${t.prompt ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.prompt)}</div>` : ''}
+      <div class="row" style="margin-top:4px;gap:6px">${[1, 2, 3].map(n => `<span class="star ${t.rating >= n ? 'on' : ''}" data-rate="${i}:${n}">★</span>`).join('')}
+      <button class="ghost tiny" data-use="${i}">Use in video</button></div></span></div>`; }).join('')}</div>`).join('') || '<p class="muted">Nothing yet.</p>'}</div>
   </div></div>`;
   bind(el, inp => { if (inp.dataset.p === 'refMode') render(); });
   $$('[data-ext]', el).forEach(a => { a.onclick = e => { e.preventDefault(); call('shell:external', a.dataset.ext); }; });
@@ -164,14 +189,15 @@ Write ONE specific music-generation prompt as comma-separated tags: instruments,
     p.musicPrompt = t.replace(/^["'`]+|["'`]+$/g, '').split('\n')[0]; saveProject();
   };
   $('#m-toprompt').onclick = async () => { await writePrompt(); render(); };
-  const generate = (n) => {
+  const generate = (n, batchLabel = 'Generated') => {
+    const batch = 'b' + Date.now().toString(36), seconds = +p.musicSeconds || 120;
     if (!p.musicPrompt) return toast('Write a style prompt first', true);
     toast(`Generating ${n} track${n > 1 ? 's' : ''}…`);
     for (let i = 0; i < n; i++) {
       const ref = p.refUse != null && p.refAudio[p.refUse] ? { file: abs(p.refAudio[p.refUse].src), mode: p.refMode, strength: +p.refStrength } : null;
       const prompt = musicCaption(p.musicPrompt, p.musicNoDrums);
       runJob('ai:generate', [S.dir, 'music', { prompt, lyrics: p.musicLyrics || (p.musicNoDrums ? '[Intro - sparse, soft]\n\n[Main Theme - gentle, emotional]\n\n[Swell - fuller, cinematic]\n\n[Outro - quiet, fade out]' : ''), instrumental: !p.musicLyrics, seconds: +p.musicSeconds || 120, name: 'track', bpm: +p.musicBpm || null, keyscale: p.musicKey || '', beatless: !!p.musicNoDrums, reference: ref }]).then(r => {
-        for (const f of r.files.filter(f => /\.(mp3|wav|flac|ogg|opus|m4a)$/i.test(f))) p.playlist.push({ src: rel(f), title: base(f), prompt, reference: ref ? base(ref.file) + ' (' + ref.mode + ' ' + ref.strength + ')' : '', rating: 0, created: Date.now() });
+        for (const f of r.files.filter(f => /\.(mp3|wav|flac|ogg|opus|m4a)$/i.test(f))) p.playlist.push({ src: rel(f), title: base(f), label: `${batchLabel === 'Scored from script' ? 'Script score' : 'Variation'} ${i + 1} of ${n}`, batch, batchLabel, seconds, prompt, reference: ref ? base(ref.file) + ' (' + ref.mode + ' ' + ref.strength + ')' : '', rating: 0, created: Date.now() });
         saveProject(); if (S.stage === 'music') render();
       });
     }
@@ -189,13 +215,19 @@ Write ONE specific music-generation prompt as comma-separated tags: instruments,
       p.musicSeconds = Math.round(Math.min(S.settings.ai.music.model.includes('/') ? 380 : 600, scriptWords() / 150 * 60 + 15));
       p.musicScriptHash = scriptHash();
       saveProject();
-      generate(2);
+      generate(2, 'Scored from script');
     } finally { S.scoring = false; if (S.stage === 'music') render(); }
   };
   $('#m-score').onclick = scoreScript;
   if (!S.scoring && scriptWords() >= 50 && p.musicScriptHash !== scriptHash() && !Object.values(S.jobs).some(j => /gen-music|write/.test(j.kind || ''))) { S.scoreTried = S.scoreTried || {}; if (!S.scoreTried[scriptHash()]) { S.scoreTried[scriptHash()] = true; setTimeout(() => scoreScript().catch(() => {}), 0); } }
   $('#m-imp').onclick = async () => { const f = await call('dialog:files', 'Music you have a license for', ['audio']); if (f.length) { await call('project:importAssets', S.dir, 'music', f); render(); } };
-  $$('[data-play]', el).forEach(b => { b.onclick = () => playAt(+b.dataset.play); });
+  $$('[data-play]', el).forEach(b => { b.onclick = () => { playAt(+b.dataset.play); S.nowPlaying = p.playlist[+b.dataset.play].src; render(); }; });
+  $$('[data-rename]', el).forEach(a => { a.onclick = async e => {
+    e.preventDefault();
+    const t = p.playlist[+a.dataset.rename];
+    const name = await ask('Name this track', 'e.g. Soft piano, keep for the ending', trackTitle(t));
+    if (name && name.trim()) { t.label = name.trim(); saveProject(); render(); }
+  }; });
   $$('[data-rate]', el).forEach(s => { s.onclick = () => { const [i, n] = s.dataset.rate.split(':').map(Number); p.playlist[i].rating = p.playlist[i].rating === n ? 0 : n; saveProject(); render(); }; });
   $$('[data-use]', el).forEach(b => { b.onclick = () => {
     const t = p.playlist[+b.dataset.use];
