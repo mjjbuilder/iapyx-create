@@ -89,6 +89,9 @@ async function downloadModel(task, model, onProgress) {
 // ---------- music via ACE-Step ----------
 async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
   if (!runtime.hasModel('music', cfg.model)) await runtime.downloadMusicModel(cfg.model, onProgress, modelInfo('music', cfg.model).gb);
+  // The writing/image model can hold most of the GPU; music needs it, or it crawls.
+  if (onProgress) onProgress({ stage: 'Freeing GPU memory for music', pct: null });
+  await runtime.unloadWorker();
   const srv = await runtime.musicServer(cfg.model, onProgress);
   const body = {
     prompt: params.prompt,
@@ -102,13 +105,18 @@ async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
   if (r.code !== 200 || !r.data || !r.data.task_id) throw new Error('Music engine: ' + (r.error || JSON.stringify(r).slice(0, 300)));
   let id = r.data.task_id;
   const t0 = Date.now();
-  let retried = false;
+  let retried = false, lastText = '', lastChange = Date.now();
   for (;;) {
     if (isCancelled && isCancelled()) throw new Error('Cancelled');
     await new Promise(res => setTimeout(res, 1500));
     const q = await post('/query_result', { task_id_list: [id] });
     const item = q.data && q.data[0];
-    if (onProgress) onProgress({ stage: `Composing (${Math.round((Date.now() - t0) / 1000)}s)` });
+    let pct = null, text = (item && item.progress_text) || '';
+    if (item && item.status === 0) { try { const j = JSON.parse(item.result || '[]'); const x = [].concat(j)[0]; if (x && x.progress) pct = +x.progress; if (x && x.stage && !text) text = x.stage; } catch { /* no progress yet */ } }
+    const key = text + '|' + pct;
+    if (key !== lastText) { lastText = key; lastChange = Date.now(); }
+    if (onProgress) onProgress({ stage: `Composing (${Math.round((Date.now() - t0) / 1000)}s)${text ? ': ' + String(text).trim().slice(0, 80) : ''}`, pct });
+    if (Date.now() - lastChange > 10 * 60 * 1000) throw new Error('Music engine made no progress for 10 minutes. Log: <AI folder>/logs/music.log\n' + srv.tail().slice(-800));
     if (!item || item.status === 0) continue;
     if (item.status === 2) {
       // The song planner (an extra language model) can fail on some setups: retry without it once.

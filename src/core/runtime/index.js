@@ -276,10 +276,14 @@ async function musicServer(model, progress) {
     })
   });
   let log = '';
-  proc.stdout.on('data', d => { log = (log + d).slice(-4000); });
-  proc.stderr.on('data', d => { log = (log + d).slice(-4000); });
+  fs.mkdirSync(path.join(root(), 'logs'), { recursive: true });
+  const logFile = fs.createWriteStream(path.join(root(), 'logs', 'music.log'));
+  const onLog = d => { log = (log + d).slice(-4000); logFile.write(d); };
+  proc.stdout.on('data', onLog);
+  proc.stderr.on('data', onLog);
+  proc.on('close', () => logFile.end());
   const url = `http://127.0.0.1:${port}`;
-  music = { proc, port, model, url };
+  music = { proc, port, model, url, tail: () => log };
   music.ready = (async () => {
     for (let i = 0; i < 600; i++) {
       if (proc.exitCode !== null) throw (SAC_RE.test(log) ? sacError(log) : new Error('Music engine stopped while starting:\n' + log.slice(-1200)));
@@ -353,8 +357,13 @@ function warm() {
   if (!status().installed) return;
   try { startWorker(); } catch { /* shown on first use */ }
 }
+// Free the GPU for the music engine: drop whatever model the worker holds (without starting it).
+async function unloadWorker() {
+  if (!worker || worker.exitCode !== null) return;
+  await Promise.race([request('unload', {}).catch(() => {}), new Promise(r => setTimeout(r, 30000))]);
+}
 function cancelWorker() { if (worker) { try { worker.kill(); } catch { /* gone */ } } }
 
 function shutdown() { stopMusic(); cancelWorker(); }
 
-module.exports = { P, status, install, warm, legacyCache, removeLegacyCache, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };
+module.exports = { P, status, install, warm, unloadWorker, legacyCache, removeLegacyCache, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };
