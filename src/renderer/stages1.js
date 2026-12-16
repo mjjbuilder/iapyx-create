@@ -69,16 +69,21 @@ function whenLabel(ms) {
   const dayPart = ms >= startToday ? 'Today' : ms >= startToday - day ? 'Yesterday' : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
   return `${dayPart}, ${timeLabel(ms)}`;
 }
-function trackTitle(t) { return t.label || (t.title && !/^track_[a-z0-9]+(\.\w+)?$/i.test(t.title) ? t.title : 'Track'); }
+function trackTitle(t, k, n) { return t.label || (t.title && !/^track_[a-z0-9]+(_\d+)?(\.\w+)?$/i.test(t.title) ? t.title : n > 1 ? `Track ${k} of ${n}` : 'Track'); }
+// Tracks made together (same batch, or same prompt within a few minutes) share a header.
 function playlistGroups(list) {
-  const groups = new Map();
+  const out = [];
   list.map((t, i) => i).sort((a, b) => (list[b].created || 0) - (list[a].created || 0)).forEach(i => {
-    const t = list[i];
-    const key = t.batch || (t.prompt ? 'p:' + t.prompt : 'imported');
-    if (!groups.has(key)) groups.set(key, { label: t.batchLabel || (t.prompt ? 'Generated' : 'Imported'), created: t.created, items: [] });
-    groups.get(key).items.push(i);
+    const t = list[i], g = out[out.length - 1];
+    const same = g && (t.batch ? g.batch === t.batch : !g.batch && (g.prompt || '') === (t.prompt || '') && Math.abs((g.oldest || 0) - (t.created || 0)) < 5 * 60e3);
+    if (same) { g.items.push(i); g.oldest = t.created || g.oldest; return; }
+    out.push({ label: t.batchLabel || (t.prompt ? 'Generated' : 'Imported'), batch: t.batch, prompt: t.prompt, created: t.created, oldest: t.created, items: [i] });
   });
-  return [...groups.values()];
+  return out;
+}
+function upsertTrack(list, t) {
+  const old = list.find(x => abs(x.src) === abs(t.src));
+  if (old) Object.assign(old, t, { rating: old.rating || 0 }); else list.push(t);
 }
 function scriptWords() { return (S.docs['script.md'] || '').replace(/[#>*_\-\[\]]/g, ' ').split(/\s+/).filter(Boolean).length; }
 function scriptHash() { let h = 0; for (const c of (S.docs['script.md'] || '').trim()) h = (h * 31 + c.charCodeAt(0)) | 0; return h; }
@@ -123,13 +128,17 @@ VIEWS.music = async el => {
   </div><div>
     <div class="card"><h3>Playlist</h3><p class="small muted">Plays in the bar at the bottom on every page. Star the ones that fit, then add them to the video.</p>
     ${playlistGroups(p.playlist).map(g => `<div class="small muted" style="margin:12px 0 4px;text-transform:uppercase;letter-spacing:.04em">${esc(g.label)} · ${esc(whenLabel(g.created))}</div>
-    <div class="list">${g.items.map(i => { const t = p.playlist[i]; return `<div class="item ${S.nowPlaying === t.src ? 'sel' : ''}"><button class="ghost tiny" data-play="${i}">▶</button><span class="grow" style="min-width:0;white-space:normal" title="${esc(t.prompt || '')}"><a href="#" data-rename="${i}" title="Click to rename" style="color:inherit;text-decoration:none;font-weight:600">${esc(trackTitle(t))}</a>
+    <div class="list">${g.items.map((i, gi) => { const t = p.playlist[i]; return `<div class="item ${S.nowPlaying === t.src ? 'sel' : ''}"><button class="ghost tiny" data-play="${i}">▶</button><span class="grow" style="min-width:0;white-space:normal" title="${esc(t.prompt || '')}"><a href="#" data-rename="${i}" title="Click to rename" style="color:inherit;text-decoration:none;font-weight:600">${esc(trackTitle(t, g.items.length - gi, g.items.length))}</a>
       <div class="small muted">${esc(timeLabel(t.created))}${t.seconds ? ' · ' + clock(t.seconds) : ''}${t.reference ? ' · ref: ' + esc(t.reference) : ''}</div>
       ${t.prompt ? `<div class="small muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.prompt)}</div>` : ''}
       <div class="row" style="margin-top:4px;gap:6px">${[1, 2, 3].map(n => `<span class="star ${t.rating >= n ? 'on' : ''}" data-rate="${i}:${n}">★</span>`).join('')}
       <button class="ghost tiny" data-use="${i}">Use in video</button></div></span></div>`; }).join('')}</div>`).join('') || '<p class="muted">Nothing yet.</p>'}</div>
   </div></div>`;
   bind(el, inp => { if (inp.dataset.p === 'refMode') render(); });
+  // Fill in lengths we don't know yet (older tracks, imports), then redraw once.
+  const unknown = p.playlist.filter(t => !t.seconds && !t.noLength);
+  if (unknown.length) Promise.all(unknown.map(t => call('media:probe', abs(t.src)).then(m => { if (m && m.duration) t.seconds = Math.round(m.duration); else t.noLength = true; }).catch(() => { t.noLength = true; })))
+    .then(() => { saveProject(); if (S.stage === 'music') render(); });
   $$('[data-ext]', el).forEach(a => { a.onclick = e => { e.preventDefault(); call('shell:external', a.dataset.ext); }; });
   const getSong = async (url, btn) => {
     if (!url) return;
@@ -197,7 +206,8 @@ Write ONE specific music-generation prompt as comma-separated tags: instruments,
       const ref = p.refUse != null && p.refAudio[p.refUse] ? { file: abs(p.refAudio[p.refUse].src), mode: p.refMode, strength: +p.refStrength } : null;
       const prompt = musicCaption(p.musicPrompt, p.musicNoDrums);
       runJob('ai:generate', [S.dir, 'music', { prompt, lyrics: p.musicLyrics || (p.musicNoDrums ? '[Intro - sparse, soft]\n\n[Main Theme - gentle, emotional]\n\n[Swell - fuller, cinematic]\n\n[Outro - quiet, fade out]' : ''), instrumental: !p.musicLyrics, seconds: +p.musicSeconds || 120, name: 'track', bpm: +p.musicBpm || null, keyscale: p.musicKey || '', beatless: !!p.musicNoDrums, reference: ref }]).then(r => {
-        for (const f of r.files.filter(f => /\.(mp3|wav|flac|ogg|opus|m4a)$/i.test(f))) p.playlist.push({ src: rel(f), title: base(f), label: `${batchLabel === 'Scored from script' ? 'Script score' : 'Variation'} ${i + 1} of ${n}`, batch, batchLabel, seconds, prompt, reference: ref ? base(ref.file) + ' (' + ref.mode + ' ' + ref.strength + ')' : '', rating: 0, created: Date.now() });
+        const cur = S.project; cur.playlist = cur.playlist || [];
+        for (const f of r.files.filter(f => /\.(mp3|wav|flac|ogg|opus|m4a)$/i.test(f))) upsertTrack(cur.playlist, { src: rel(f), title: base(f), label: `${batchLabel === 'Scored from script' ? 'Script score' : 'Variation'} ${i + 1} of ${n}`, batch, batchLabel, seconds, prompt, reference: ref ? base(ref.file) + ' (' + ref.mode + ' ' + ref.strength + ')' : '', rating: 0, created: Date.now() });
         saveProject(); if (S.stage === 'music') render();
       });
     }

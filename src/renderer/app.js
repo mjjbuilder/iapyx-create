@@ -138,7 +138,7 @@ function renderPlayer() {
     $('#pl-next').onclick = () => playAt((P.i + 1) % P.list.length);
   }
 }
-function setPlaylist(tracks) { P.list = tracks; if (!tracks.length) $('#pl-np').textContent = 'Playlist is empty. Generate music in stage 3.'; }
+function setPlaylist(tracks) { P.list = tracks; const np = $('#pl-np'); if (np && !$('#pl-audio').src) np.textContent = tracks.length ? `${tracks.length} track${tracks.length > 1 ? 's' : ''} in the playlist. Press ▶ to play.` : 'Playlist is empty. Generate music in stage 3.'; }
 function playAt(i, src) {
   if (src) { const k = P.list.findIndex(t => abs(t.src) === abs(src)); if (k >= 0) i = k; else { P.list.push({ src }); i = P.list.length - 1; } }
   const t = P.list[i]; if (!t) return;
