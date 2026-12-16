@@ -161,7 +161,7 @@ async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
     prompt: params.prompt,
     lyrics: params.lyrics && params.lyrics.trim() ? params.lyrics : '[Instrumental]',
     audio_duration: Math.max(10, Math.min(600, +params.seconds || 120)),
-    audio_format: 'mp3', batch_size: 1, inference_steps: 8,
+    audio_format: 'mp3', batch_size: 1, inference_steps: /sft|base/.test(cfg.model) ? 50 : 8, guidance_scale: 7.0,
     thinking: cfg.planner !== false, use_cot_caption: false, use_random_seed: true, lm_backend: 'pt'
   };
   if (params.bpm) body.bpm = Math.round(+params.bpm);

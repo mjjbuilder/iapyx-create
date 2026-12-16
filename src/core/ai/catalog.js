@@ -23,7 +23,8 @@ const TASKS = {
   music: {
     label: 'Music (royalty-free, made fresh for you)',
     local: [
-      { id: 'acestep-v15-xl-turbo', name: 'ACE-Step 1.5 XL Turbo', minVram: 20, gb: 19, note: 'Best quality, full songs in seconds. MIT: the music is yours, no royalties.' },
+      { id: 'acestep-v15-xl-sft', name: 'ACE-Step 1.5 XL SFT (highest quality)', minVram: 20, gb: 19, noAuto: true, note: 'Most detailed and follows the prompt best; 50 steps, so several times slower than Turbo. MIT.' },
+      { id: 'acestep-v15-xl-turbo', name: 'ACE-Step 1.5 XL Turbo', minVram: 20, gb: 19, note: 'Great quality, full songs in seconds. MIT: the music is yours, no royalties.' },
       { id: 'acestep-v15-turbo', name: 'ACE-Step 1.5 Turbo', minVram: 4, gb: 10, note: 'Fast, runs on most GPUs. MIT: the music is yours, no royalties.' }
     ],
     cloud: [{ id: 'elevenlabs-music', label: 'ElevenLabs Music (cleared for commercial use on paid plans)', key: 'elevenlabs' }]

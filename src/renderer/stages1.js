@@ -40,6 +40,14 @@ VIEWS.title = async el => {
 };
 
 // ---------- 2. Music ----------
+// The music model reads the caption as a list of things that ARE in the song: "no drums" makes
+// drums more likely. So for a beatless track, drop every rhythm word and describe it positively.
+const RHYTHM_WORDS = /\b(no |without )?(drums?|drum kit|percussion|percussive|beats?|beat-driven|hip[- ]?hop|boom[- ]?bap|trap|808s?|kick|snare|hi-?hats?|groove|groovy|lo-?fi( hip[- ]?hop)?( production( style)?)?|chillhop|rhythm section|breakbeat|dance)\b/gi;
+function musicCaption(prompt, noDrums) {
+  if (!noDrums) return prompt;
+  const kept = prompt.split(',').map(t => t.replace(RHYTHM_WORDS, '').replace(/\s+/g, ' ').trim()).filter(t => t && !/^(style|production)$/i.test(t));
+  return [...kept, 'beatless', 'rubato', 'free time', 'ambient', 'cinematic film score', 'intimate'].join(', ');
+}
 VIEWS.music = async el => {
   const p = S.project;
   p.references = p.references || []; p.playlist = p.playlist || []; p.refAudio = p.refAudio || [];
@@ -143,7 +151,7 @@ Reference songs, as described by a music model that listened to them:
 ${heard || '(none listened to yet)'}
 Links the creator noted:
 ${refs || '(none)'}
-${p.musicNoDrums ? 'The creator wants NO drums, NO beat and NO percussion.\n' : ''}
+${p.musicNoDrums ? 'The creator wants a beatless track. Do NOT mention drums, beats, percussion, lo-fi, hip-hop or rhythm at all, not even to exclude them: the music model adds whatever words it sees. Describe only the instruments and textures that ARE in the music.\n' : ''}
 Write ONE specific music-generation prompt as comma-separated tags: instruments, mood and how it builds, tempo in bpm, texture and production. Be specific to this story, not generic. Do not name artists or songs. Output only the prompt.`, null);
     p.musicPrompt = t.replace(/^["'`]+|["'`]+$/g, '').split('\n')[0]; saveProject(); render();
   };
@@ -153,9 +161,9 @@ Write ONE specific music-generation prompt as comma-separated tags: instruments,
     toast(`Generating ${n} track${n > 1 ? 's' : ''}…`);
     for (let i = 0; i < n; i++) {
       const ref = p.refUse != null && p.refAudio[p.refUse] ? { file: abs(p.refAudio[p.refUse].src), mode: p.refMode, strength: +p.refStrength } : null;
-      const prompt = p.musicPrompt + (p.musicNoDrums && !/no drums/i.test(p.musicPrompt) ? ', no drums, no percussion, no beat' : '');
-      runJob('ai:generate', [S.dir, 'music', { prompt, lyrics: p.musicLyrics || '', instrumental: !p.musicLyrics, seconds: +p.musicSeconds || 120, name: 'track', bpm: +p.musicBpm || null, keyscale: p.musicKey || '', reference: ref }]).then(r => {
-        for (const f of r.files.filter(f => /\.(mp3|wav|flac|ogg|opus|m4a)$/i.test(f))) p.playlist.push({ src: rel(f), title: base(f), prompt: p.musicPrompt, rating: 0, created: Date.now() });
+      const prompt = musicCaption(p.musicPrompt, p.musicNoDrums);
+      runJob('ai:generate', [S.dir, 'music', { prompt, lyrics: p.musicLyrics || (p.musicNoDrums ? '[Intro - sparse, soft]\n\n[Main Theme - gentle, emotional]\n\n[Swell - fuller, cinematic]\n\n[Outro - quiet, fade out]' : ''), instrumental: !p.musicLyrics, seconds: +p.musicSeconds || 120, name: 'track', bpm: +p.musicBpm || null, keyscale: p.musicKey || '', reference: ref }]).then(r => {
+        for (const f of r.files.filter(f => /\.(mp3|wav|flac|ogg|opus|m4a)$/i.test(f))) p.playlist.push({ src: rel(f), title: base(f), prompt, reference: ref ? base(ref.file) + ' (' + ref.mode + ' ' + ref.strength + ')' : '', rating: 0, created: Date.now() });
         saveProject(); if (S.stage === 'music') render();
       });
     }
