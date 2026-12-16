@@ -288,7 +288,8 @@ async function musicServer(model, progress) {
     for (let i = 0; i < 600; i++) {
       if (proc.exitCode !== null) throw (SAC_RE.test(log) ? sacError(log) : new Error('Music engine stopped while starting:\n' + log.slice(-1200)));
       try { const r = await fetch(url + '/health', { signal: AbortSignal.timeout(2000) }); if (r.ok) return; } catch { /* starting */ }
-      if (progress) progress({ stage: `Starting the music engine (${i}s)` });
+      // Loading takes about a minute on a 5090: estimate so the bar moves (capped below 100%).
+      if (progress) progress({ stage: `Loading the music engine (${i}s, about a minute the first time)`, pct: Math.min(0.95, i / 65) });
       await new Promise(r => setTimeout(r, 1000));
     }
     throw new Error('Music engine did not start in 10 minutes:\n' + log.slice(-1200));
