@@ -43,6 +43,18 @@ VIEWS.title = async el => {
 // The music model reads the caption as a list of things that ARE in the song: "no drums" makes
 // drums more likely. So for a beatless track, drop every rhythm word and describe it positively.
 const RHYTHM_WORDS = /\b(no |without )?(drums?|drum kit|percussion|percussive|beats?|beat-driven|hip[- ]?hop|boom[- ]?bap|trap|808s?|kick|snare|hi-?hats?|groove|groovy|lo-?fi( hip[- ]?hop)?( production( style)?)?|chillhop|rhythm section|breakbeat|dance)\b/gi;
+// Analyze a reference and store the result on whatever the project looks like by then
+// (the project can be reloaded while the analysis runs, so look it up by file, not index).
+async function listenTo(src) {
+  const a = await runJob('ai:analyzeMusic', [abs(src)]);
+  const p = S.project, r = (p.refAudio || []).find(x => x.src === src);
+  if (!r) return a;
+  r.analysis = a;
+  if (a.bpm && !p.musicBpm && !p.musicNoDrums) p.musicBpm = a.bpm;
+  if (a.keyscale && !p.musicKey) p.musicKey = a.keyscale;
+  saveProject();
+  return a;
+}
 function musicCaption(prompt, noDrums) {
   if (!noDrums) return prompt;
   const kept = prompt.split(',').map(t => t.replace(RHYTHM_WORDS, '').replace(/\s+/g, ' ').trim()).filter(t => t && !/^(style|production)$/i.test(t));
@@ -99,10 +111,7 @@ VIEWS.music = async el => {
       p.refAudio.push(r); p.refUse = p.refAudio.length - 1; saveProject();
       toast(`Got ${base(f)}. Listening to it…`);
       if (S.stage === 'music') render();
-      r.analysis = await runJob('ai:analyzeMusic', [abs(r.src)]);
-      if (r.analysis.bpm && !p.musicBpm) p.musicBpm = r.analysis.bpm;
-      if (r.analysis.keyscale && !p.musicKey) p.musicKey = r.analysis.keyscale;
-      saveProject();
+      await listenTo(r.src);
     } finally { if (S.stage === 'music') render(); }
   };
   $('#m-addref').onclick = () => getSong($('#m-ref').value.trim(), $('#m-addref'));
@@ -134,14 +143,8 @@ VIEWS.music = async el => {
   $$('[data-refplay]', el).forEach(b => { b.onclick = () => playFile(abs(p.refAudio[+b.dataset.refplay].src)); });
   $$('[data-delaud]', el).forEach(b => { b.onclick = () => { const i = +b.dataset.delaud; p.refAudio.splice(i, 1); if (p.refUse === i) p.refUse = null; else if (p.refUse > i) p.refUse--; saveProject(); render(); }; });
   $$('[data-listen]', el).forEach(b => { b.onclick = async () => {
-    const r = p.refAudio[+b.dataset.listen];
     b.disabled = true; b.textContent = 'Listening…';
-    try {
-      r.analysis = await runJob('ai:analyzeMusic', [abs(r.src)]);
-      if (r.analysis.bpm && !p.musicBpm) p.musicBpm = r.analysis.bpm;
-      if (r.analysis.keyscale && !p.musicKey) p.musicKey = r.analysis.keyscale;
-      saveProject();
-    } finally { if (S.stage === 'music') render(); }
+    try { await listenTo(p.refAudio[+b.dataset.listen].src); } finally { if (S.stage === 'music') render(); }
   }; });
   $('#m-toprompt').onclick = async () => {
     const refs = p.references.map(r => `- ${r.url}${r.note ? ' (' + r.note + ')' : ''}`).join('\n');
@@ -162,7 +165,7 @@ Write ONE specific music-generation prompt as comma-separated tags: instruments,
     for (let i = 0; i < n; i++) {
       const ref = p.refUse != null && p.refAudio[p.refUse] ? { file: abs(p.refAudio[p.refUse].src), mode: p.refMode, strength: +p.refStrength } : null;
       const prompt = musicCaption(p.musicPrompt, p.musicNoDrums);
-      runJob('ai:generate', [S.dir, 'music', { prompt, lyrics: p.musicLyrics || (p.musicNoDrums ? '[Intro - sparse, soft]\n\n[Main Theme - gentle, emotional]\n\n[Swell - fuller, cinematic]\n\n[Outro - quiet, fade out]' : ''), instrumental: !p.musicLyrics, seconds: +p.musicSeconds || 120, name: 'track', bpm: +p.musicBpm || null, keyscale: p.musicKey || '', reference: ref }]).then(r => {
+      runJob('ai:generate', [S.dir, 'music', { prompt, lyrics: p.musicLyrics || (p.musicNoDrums ? '[Intro - sparse, soft]\n\n[Main Theme - gentle, emotional]\n\n[Swell - fuller, cinematic]\n\n[Outro - quiet, fade out]' : ''), instrumental: !p.musicLyrics, seconds: +p.musicSeconds || 120, name: 'track', bpm: +p.musicBpm || null, keyscale: p.musicKey || '', beatless: !!p.musicNoDrums, reference: ref }]).then(r => {
         for (const f of r.files.filter(f => /\.(mp3|wav|flac|ogg|opus|m4a)$/i.test(f))) p.playlist.push({ src: rel(f), title: base(f), prompt, reference: ref ? base(ref.file) + ' (' + ref.mode + ' ' + ref.strength + ')' : '', rating: 0, created: Date.now() });
         saveProject(); if (S.stage === 'music') render();
       });

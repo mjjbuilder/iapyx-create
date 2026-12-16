@@ -129,7 +129,9 @@ async function musicTask(srv, body, files, { label, onProgress, isCancelled, onF
     const item = q.data && q.data[0];
     let pct = null, text = (item && item.progress_text) || '';
     if (item && item.status === 0) { try { const x = [].concat(JSON.parse(item.result || '[]'))[0]; if (x && x.progress) pct = +x.progress; if (x && x.stage && !text) text = x.stage; } catch { /* no progress yet */ } }
-    const key = text + '|' + pct;
+    // ACE-Step reports ~0% while it loads checkpoints (about a minute the first time): estimate until real progress shows.
+    if (!pct || pct < 0.1) pct = Math.max(pct || 0, Math.min(0.6, (Date.now() - t0) / 100000));
+    const key = text + '|' + Math.round(pct * 100);
     if (key !== lastText) { lastText = key; lastChange = Date.now(); }
     if (onProgress) onProgress({ stage: `${label} (${Math.round((Date.now() - t0) / 1000)}s)${text ? ': ' + String(text).trim().slice(0, 80) : ''}`, pct });
     if (Date.now() - lastChange > 10 * 60 * 1000) throw new Error('Music engine made no progress for 10 minutes. Log: <AI folder>/logs/music.log\n' + srv.tail().slice(-800));
@@ -164,8 +166,16 @@ async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
     audio_format: 'mp3', batch_size: 1, inference_steps: /sft|base/.test(cfg.model) ? 50 : 8, guidance_scale: 7.0,
     thinking: cfg.planner !== false, use_cot_caption: false, use_random_seed: true, lm_backend: 'pt'
   };
-  if (params.bpm) body.bpm = Math.round(+params.bpm);
-  if (params.keyscale) body.key_scale = params.keyscale;
+  // Tempo and key written in the prompt go into the real fields too; otherwise the song
+  // planner fills them in itself (it turned "60 bpm" into 120).
+  const bpmInText = (params.prompt || '').match(/(\d{2,3})\s*bpm/i);
+  const keyInText = (params.prompt || '').match(/\b([A-G](?:#|b)?\s*(?:major|minor))\b/i);
+  const bpm = +params.bpm || (bpmInText && +bpmInText[1]);
+  if (bpm) body.bpm = Math.round(bpm);
+  if (params.keyscale || keyInText) body.key_scale = params.keyscale || keyInText[1];
+  // The planner writes its own rhythmic sketch first; for a beatless piece let the
+  // diffusion model follow the description directly.
+  if (params.beatless) body.thinking = false;
   if (params.timesignature) body.time_signature = String(params.timesignature);
   const files = {};
   if (ref && ref.mode === 'cover') {
