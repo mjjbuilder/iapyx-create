@@ -176,6 +176,8 @@ handle('ai:generate', (dir, task, params) => job('gen-' + task, async (progress,
   const files = await ai.generate(task, params, path.join(dir, 'assets', sub), { onProgress: progress, isCancelled: () => state.cancelled });
   return { files, task, params };
 }));
+handle('music:fromLink', (dir, url) => job('getsong', async progress =>
+  runtime.fetchSongAudio(url, path.join(dir, 'assets', 'music-references'), media.ffmpegPath(), progress)));
 handle('ai:analyzeMusic', file => job('listen', async (progress, state) => {
   state.cancel = () => runtime.stopMusic();
   return ai.analyzeMusic(file, { onProgress: progress, isCancelled: () => state.cancelled });

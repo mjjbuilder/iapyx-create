@@ -53,14 +53,13 @@ VIEWS.music = async el => {
   const cfg = S.settings.ai.music;
   el.innerHTML = head('Music', 'Generate the soundtrack first and keep it playing while you write. All generated music is royalty-free.') + `
   <div class="cols"><div>
-    <div class="card"><h3>Reference songs</h3><p class="small muted">Add an audio file (MP3, WAV, FLAC…) of a song with the feeling you want. <b>Listen</b> has the music model hear it and describe its style, tempo and key. Pick one to guide generation. Files are copied into this project; your originals aren't touched.</p>
+    <div class="card"><h3>Reference songs</h3><p class="small muted">Paste a YouTube or Spotify link (or add an audio file) of a song with the feeling you want. <b>Listen</b> has the music model hear it and describe its style, tempo and key. Pick one to guide generation. Files are copied into this project; your originals aren't touched.</p>
       <div class="list">${p.refAudio.map((r, i) => `<div class="item" style="align-items:flex-start"><input type="radio" name="refuse" data-refuse="${i}" ${p.refUse === i ? 'checked' : ''} title="Guide generation with this song" style="margin-top:4px">
         <span class="grow">${esc(base(r.src))}${r.analysis ? `<div class="small muted">${esc(r.analysis.prompt || '')}${r.analysis.bpm ? ' · ' + r.analysis.bpm + ' bpm' : ''}${r.analysis.keyscale ? ' · ' + esc(r.analysis.keyscale) : ''}${r.analysis.timesignature ? ' · ' + esc(r.analysis.timesignature) + '/4' : ''}</div>` : '<div class="small muted">Not listened to yet</div>'}</span>
         <button class="ghost tiny" data-refplay="${i}">▶</button><button class="ghost tiny" data-listen="${i}">Listen</button><button class="ghost tiny" data-delaud="${i}">Remove</button></div>`).join('')}</div>
       <div class="row"><button class="ghost" id="m-addaud">Add audio file</button><button class="ghost" id="m-rec" title="Hum, whistle or play the melody you want. It stays yours, so the result stays royalty-free.">● Record a tune</button>${p.refUse != null && p.refAudio[p.refUse] ? '<button class="ghost tiny" id="m-noref">Don\'t use a reference</button>' : ''}</div>
-      <p class="small muted" style="margin-top:12px">Links (not listened to, just notes for the writer):</p>
-      <div class="list">${p.references.map((r, i) => `<div class="item"><span class="grow"><a href="#" data-ext="${esc(r.url)}">${esc(r.url)}</a> <span class="muted">${esc(r.note || '')}</span></span><button class="ghost tiny" data-delref="${i}">Remove</button></div>`).join('')}</div>
-      <div class="row"><input id="m-ref" placeholder="https://open.spotify.com/track/… or https://youtu.be/…" style="flex:2"><input id="m-refnote" placeholder="what you like about it" style="flex:1"><button class="ghost" id="m-addref">Add</button></div>
+      <div class="row" style="margin-top:10px"><input id="m-ref" placeholder="Paste a YouTube or Spotify song link" style="flex:2"><button id="m-addref">Get song</button></div>
+      ${p.references.length ? `<p class="small muted" style="margin-top:10px">Links you added earlier:</p><div class="list">${p.references.map((r, i) => `<div class="item"><span class="grow"><a href="#" data-ext="${esc(r.url)}">${esc(r.url)}</a> <span class="muted">${esc(r.note || '')}</span></span><button class="ghost tiny" data-getref="${i}">Get song</button><button class="ghost tiny" data-delref="${i}">Remove</button></div>`).join('')}</div>` : ''}
       <div class="row" style="margin-top:8px"><button class="ghost" id="m-toprompt">Write the prompt from my script + references</button>${backendNote('write')}</div></div>
     <div class="card"><h3>Generate</h3>
       <label class="block">Style prompt (genre, instruments, mood, tempo)<textarea data-p="musicPrompt" rows="3" data-suggest placeholder="cinematic ambient piano, soft strings, warm analog pads, slow 70 bpm, hopeful, emotional build"></textarea></label>
@@ -81,7 +80,25 @@ VIEWS.music = async el => {
   </div></div>`;
   bind(el, inp => { if (inp.dataset.p === 'refMode') render(); });
   $$('[data-ext]', el).forEach(a => { a.onclick = e => { e.preventDefault(); call('shell:external', a.dataset.ext); }; });
-  $('#m-addref').onclick = () => { const url = $('#m-ref').value.trim(); if (!url) return; p.references.push({ url, note: $('#m-refnote').value.trim() }); saveProject(); render(); };
+  const getSong = async (url, btn) => {
+    if (!url) return;
+    if (!/^https?:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be|open\.spotify\.com)\//i.test(url)) return toast('Paste a YouTube or Spotify song link', true);
+    btn.disabled = true; btn.textContent = 'Getting…';
+    try {
+      const f = await runJob('music:fromLink', [S.dir, url]);
+      const r = { src: rel(f), url };
+      p.refAudio.push(r); p.refUse = p.refAudio.length - 1; saveProject();
+      toast(`Got ${base(f)}. Listening to it…`);
+      if (S.stage === 'music') render();
+      r.analysis = await runJob('ai:analyzeMusic', [abs(r.src)]);
+      if (r.analysis.bpm && !p.musicBpm) p.musicBpm = r.analysis.bpm;
+      if (r.analysis.keyscale && !p.musicKey) p.musicKey = r.analysis.keyscale;
+      saveProject();
+    } finally { if (S.stage === 'music') render(); }
+  };
+  $('#m-addref').onclick = () => getSong($('#m-ref').value.trim(), $('#m-addref'));
+  $('#m-ref').onkeydown = e => { if (e.key === 'Enter') getSong($('#m-ref').value.trim(), $('#m-addref')); };
+  $$('[data-getref]', el).forEach(b => { b.onclick = () => getSong(p.references[+b.dataset.getref].url, b); });
   $$('[data-delref]', el).forEach(b => { b.onclick = () => { p.references.splice(+b.dataset.delref, 1); saveProject(); render(); }; });
   $('#m-addaud').onclick = async () => {
     const f = await call('dialog:files', 'Reference songs', ['audio']); if (!f.length) return;

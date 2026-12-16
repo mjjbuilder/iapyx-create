@@ -16,7 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const settings = require('../settings');
 
 const ACE_REF = 'main';
@@ -222,7 +222,7 @@ async function install(progress, isCancelled = () => false) {
   check();
 
   // 5. Extras for captions and video export
-  await pip(['faster-whisper>=1.1', 'imageio>=2.34', 'imageio-ffmpeg>=0.5', 'ftfy'], 'Adding captions and video export', 0.86, 0.92);
+  await pip(['faster-whisper>=1.1', 'imageio>=2.34', 'imageio-ffmpeg>=0.5', 'ftfy', 'yt-dlp[default]'], 'Adding captions, video export and song links', 0.86, 0.92);
 
   // 5. Sanity check: can Python see the GPU?
   progress({ stage: 'Checking the GPU from Python', pct: 0.95 });
@@ -358,6 +358,56 @@ function warm() {
   if (!status().installed) return;
   try { startWorker(); } catch { /* shown on first use */ }
 }
+// ---------- song links (reference audio from a YouTube or Spotify link) ----------
+// Spotify streams are encrypted, so a Spotify link is turned into "song + artist" and found on YouTube.
+async function spotifyQuery(url) {
+  const html = await (await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } })).text();
+  const meta = k => { const m = html.match(new RegExp(`<meta[^>]+property="${k}"[^>]+content="([^"]*)"`)) || html.match(new RegExp(`<meta[^>]+content="([^"]*)"[^>]+property="${k}"`)); return m ? m[1] : ''; };
+  const title = meta('og:title'), desc = meta('og:description');
+  // og:description looks like "Artist · Album · Song · 2020"
+  const artist = desc.split('·')[0].trim();
+  if (!title) throw new Error('Could not read the song name from that Spotify link.');
+  return `${title} ${artist}`.replace(/&amp;/g, '&').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').trim();
+}
+
+async function ensurePyPackage(mod, spec, progress) {
+  try { await exec(P.python, ['-c', `import ${mod}`], { cwd: root() }); return; } catch { /* install it */ }
+  if (progress) progress({ stage: `Adding ${spec} (one time)`, pct: null });
+  await exec(P.uv, ['pip', 'install', '--python', P.python, '--break-system-packages', spec], { cwd: root() });
+}
+
+// YouTube needs a JavaScript runtime: use Node if it's installed, else Electron's built-in Node.
+function jsRuntime() {
+  const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['node'], { encoding: 'utf8' });
+  const node = r.status === 0 && r.stdout.split(/\r?\n/)[0].trim();
+  if (node) return { arg: `node:${node}`, env: {} };
+  return { arg: `node:${process.execPath}`, env: { ELECTRON_RUN_AS_NODE: '1' } };
+}
+
+async function fetchSongAudio(url, outDir, ffmpegPath, progress) {
+  if (!status().installed) throw new Error('Local AI is not installed yet. Open AI setup and click "Install local AI".');
+  await ensurePyPackage('yt_dlp', 'yt-dlp[default]', progress);
+  let target = url.trim();
+  if (/open\.spotify\.com\/(intl-[a-z]+\/)?track\//i.test(target)) {
+    if (progress) progress({ stage: 'Looking up the Spotify song', pct: null });
+    target = 'ytsearch1:' + (await spotifyQuery(target)) + ' audio';
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  const js = jsRuntime();
+  const out = await exec(P.python, ['-m', 'yt_dlp', '--no-playlist', '-x', '--audio-format', 'mp3', '--audio-quality', '2',
+    '--ffmpeg-location', ffmpegPath, '--js-runtimes', js.arg, '--restrict-filenames', '--newline',
+    '-o', path.join(outDir, '%(title).80s.%(ext)s'), '--print', 'after_move:filepath', target], {
+    cwd: root(), extraEnv: js.env,
+    onLine: l => {
+      const m = l.match(/\[download\]\s+([\d.]+)%/);
+      if (m && progress) progress({ stage: 'Getting the song', pct: +m[1] / 100 });
+    }
+  });
+  const file = out.split(/\r?\n/).map(l => l.trim()).reverse().find(l => /\.(mp3|m4a|opus|webm|wav)$/i.test(l) && fs.existsSync(l));
+  if (!file) throw new Error('The song could not be downloaded from that link.');
+  return file;
+}
+
 // Free the GPU for the music engine: drop whatever model the worker holds (without starting it).
 async function unloadWorker() {
   if (!worker || worker.exitCode !== null) return;
@@ -367,4 +417,4 @@ function cancelWorker() { if (worker) { try { worker.kill(); } catch { /* gone *
 
 function shutdown() { stopMusic(); cancelWorker(); }
 
-module.exports = { P, status, install, warm, unloadWorker, legacyCache, removeLegacyCache, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };
+module.exports = { P, status, install, warm, unloadWorker, fetchSongAudio, legacyCache, removeLegacyCache, hasModel, downloadMusicModel, musicServer, stopMusic, request, cancelWorker, shutdown, hfDir, dirSize };
