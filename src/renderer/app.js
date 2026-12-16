@@ -146,6 +146,9 @@ function playAt(i, src) {
   $('#pl-np').textContent = `♪ ${t.title || base(t.src)}`;
 }
 
+// Play a file once in the bottom bar without adding it to the playlist (e.g. a reference song).
+function playFile(file) { const a = $('#pl-audio'); a.src = api.fileUrl(file); a.play(); $('#pl-np').textContent = `♪ ${base(file)} (reference)`; }
+
 // ---------- assistant pane ----------
 function renderAssistant() {
   const el = $('#assistant');

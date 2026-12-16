@@ -87,55 +87,110 @@ async function downloadModel(task, model, onProgress) {
 }
 
 // ---------- music via ACE-Step ----------
-async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
+async function musicEngine(cfg, onProgress) {
   if (!runtime.hasModel('music', cfg.model)) await runtime.downloadMusicModel(cfg.model, onProgress, modelInfo('music', cfg.model).gb);
   // The writing/image model can hold most of the GPU; music needs it, or it crawls.
   if (onProgress) onProgress({ stage: 'Freeing GPU memory for music', pct: null });
   await runtime.unloadWorker();
-  const srv = await runtime.musicServer(cfg.model, onProgress);
+  return runtime.musicServer(cfg.model, onProgress);
+}
+
+// ACE-Step reads WAV most reliably: convert any reference (MP3, M4A, a WebM recording…) first.
+async function asWav(file) {
+  const media = require('../media');
+  const d = path.join(runtime.P.root, 'tmp-music', 'refs'); fs.mkdirSync(d, { recursive: true });
+  const out = path.join(d, path.basename(file).replace(/\.[^.]+$/, '') + '_' + fs.statSync(file).size + '.wav');
+  if (!fs.existsSync(out)) await media.ffmpeg(['-y', '-i', file, '-vn', '-ac', '2', '-ar', '48000', out]);
+  return out;
+}
+
+// Send one task to ACE-Step. Audio files go up as multipart uploads (its API only reads
+// absolute paths from its temp folder). Resolves with the parsed result list.
+async function musicTask(srv, body, files, { label, onProgress, isCancelled, onFail }) {
+  const postJson = (u, b) => fetch(srv.url + u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
+  const release = async () => {
+    let r;
+    if (files && Object.keys(files).length) {
+      const fd = new FormData();
+      for (const [k, v] of Object.entries(body)) if (v !== undefined && v !== null) fd.append(k, String(v));
+      for (const [k, f] of Object.entries(files)) fd.append(k, new Blob([fs.readFileSync(f)]), path.basename(f));
+      r = await fetch(srv.url + '/release_task', { method: 'POST', body: fd }).then(x => x.json());
+    } else r = await postJson('/release_task', body);
+    if (r.code !== 200 || !r.data || !r.data.task_id) throw new Error('Music engine: ' + (r.error || JSON.stringify(r).slice(0, 300)));
+    return r.data.task_id;
+  };
+  let id = await release();
+  const t0 = Date.now();
+  let lastText = '', lastChange = Date.now();
+  for (;;) {
+    if (isCancelled && isCancelled()) throw new Error('Cancelled');
+    await new Promise(res => setTimeout(res, 1500));
+    const q = await postJson('/query_result', { task_id_list: [id] });
+    const item = q.data && q.data[0];
+    let pct = null, text = (item && item.progress_text) || '';
+    if (item && item.status === 0) { try { const x = [].concat(JSON.parse(item.result || '[]'))[0]; if (x && x.progress) pct = +x.progress; if (x && x.stage && !text) text = x.stage; } catch { /* no progress yet */ } }
+    const key = text + '|' + pct;
+    if (key !== lastText) { lastText = key; lastChange = Date.now(); }
+    if (onProgress) onProgress({ stage: `${label} (${Math.round((Date.now() - t0) / 1000)}s)${text ? ': ' + String(text).trim().slice(0, 80) : ''}`, pct });
+    if (Date.now() - lastChange > 10 * 60 * 1000) throw new Error('Music engine made no progress for 10 minutes. Log: <AI folder>/logs/music.log\n' + srv.tail().slice(-800));
+    if (!item || item.status === 0) continue;
+    if (item.status === 2) {
+      if (onFail && onFail()) { id = await release(); continue; }
+      throw new Error(`${label} failed: ` + String(item.result || item.error || '').slice(0, 300) + '\n' + srv.tail().slice(-600));
+    }
+    return [].concat(typeof item.result === 'string' ? JSON.parse(item.result) : item.result);
+  }
+}
+
+// "Listen" to a song: ACE-Step's own music model describes it (style caption, BPM, key, meter).
+async function analyzeMusic(file, { onProgress, isCancelled } = {}) {
+  const s = await normalized();
+  const srv = await musicEngine(s.ai.music, onProgress);
+  const [res] = await musicTask(srv, { full_analysis_only: true, task_type: 'text2music', lm_backend: 'pt' }, { src_audio: await asWav(file) }, { label: 'Listening', onProgress, isCancelled });
+  if (!res) throw new Error('The music engine could not analyze that file.');
+  return { prompt: res.prompt || '', bpm: res.bpm || null, keyscale: res.keyscale || '', timesignature: res.timesignature || '', genre: res.genre || '' };
+}
+
+// params.reference: { file, mode: 'style' | 'cover', strength 0..1 }
+//   style: the track's sound guides a new piece (timbre/feel), melody is new.
+//   cover: re-imagines the reference itself (keeps its structure/melody) - NOT royalty-free if the source isn't yours.
+async function localMusic(cfg, params, outDir, name, onProgress, isCancelled) {
+  const srv = await musicEngine(cfg, onProgress);
+  const ref = params.reference && params.reference.file && fs.existsSync(params.reference.file) ? params.reference : null;
   const body = {
     prompt: params.prompt,
     lyrics: params.lyrics && params.lyrics.trim() ? params.lyrics : '[Instrumental]',
     audio_duration: Math.max(10, Math.min(600, +params.seconds || 120)),
     audio_format: 'mp3', batch_size: 1, inference_steps: 8,
-    thinking: cfg.planner !== false, use_cot_caption: false, use_random_seed: true
+    thinking: cfg.planner !== false, use_cot_caption: false, use_random_seed: true, lm_backend: 'pt'
   };
-  const post = (u, b) => fetch(srv.url + u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
-  let r = await post('/release_task', body);
-  if (r.code !== 200 || !r.data || !r.data.task_id) throw new Error('Music engine: ' + (r.error || JSON.stringify(r).slice(0, 300)));
-  let id = r.data.task_id;
-  const t0 = Date.now();
-  let retried = false, lastText = '', lastChange = Date.now();
-  for (;;) {
-    if (isCancelled && isCancelled()) throw new Error('Cancelled');
-    await new Promise(res => setTimeout(res, 1500));
-    const q = await post('/query_result', { task_id_list: [id] });
-    const item = q.data && q.data[0];
-    let pct = null, text = (item && item.progress_text) || '';
-    if (item && item.status === 0) { try { const j = JSON.parse(item.result || '[]'); const x = [].concat(j)[0]; if (x && x.progress) pct = +x.progress; if (x && x.stage && !text) text = x.stage; } catch { /* no progress yet */ } }
-    const key = text + '|' + pct;
-    if (key !== lastText) { lastText = key; lastChange = Date.now(); }
-    if (onProgress) onProgress({ stage: `Composing (${Math.round((Date.now() - t0) / 1000)}s)${text ? ': ' + String(text).trim().slice(0, 80) : ''}`, pct });
-    if (Date.now() - lastChange > 10 * 60 * 1000) throw new Error('Music engine made no progress for 10 minutes. Log: <AI folder>/logs/music.log\n' + srv.tail().slice(-800));
-    if (!item || item.status === 0) continue;
-    if (item.status === 2) {
-      // The song planner (an extra language model) can fail on some setups: retry without it once.
-      if (!retried && body.thinking) { retried = true; body.thinking = false; r = await post('/release_task', body); id = r.data.task_id; continue; }
-      throw new Error('Music generation failed: ' + String(item.result || item.error || '').slice(0, 300));
-    }
-    const results = typeof item.result === 'string' ? JSON.parse(item.result) : item.result;
-    const files = [];
-    fs.mkdirSync(outDir, { recursive: true });
-    for (const res of [].concat(results)) {
-      if (!res || !res.file) continue;
-      const data = Buffer.from(await (await fetch(srv.url + res.file)).arrayBuffer());
-      const dest = uniq(path.join(outDir, `${name}.mp3`));
-      fs.writeFileSync(dest, data);
-      files.push(dest);
-    }
-    if (!files.length) throw new Error('Music engine returned no audio.');
-    return files;
+  if (params.bpm) body.bpm = Math.round(+params.bpm);
+  if (params.keyscale) body.key_scale = params.keyscale;
+  if (params.timesignature) body.time_signature = String(params.timesignature);
+  const files = {};
+  if (ref && ref.mode === 'cover') {
+    body.task_type = 'cover';
+    body.audio_cover_strength = Math.max(0.05, Math.min(1, +ref.strength || 0.5));
+    files.src_audio = await asWav(ref.file);
+  } else if (ref) {
+    files.reference_audio = await asWav(ref.file);
+    body.audio_cover_strength = Math.max(0.05, Math.min(1, +ref.strength || 0.3));
   }
+  let retried = false;
+  // The song planner (an extra language model) can fail on some setups: retry without it once.
+  const onFail = () => { if (retried || !body.thinking || body.task_type === 'cover') return false; retried = true; body.thinking = false; return true; };
+  const results = await musicTask(srv, body, files, { label: ref ? (ref.mode === 'cover' ? 'Reworking the reference' : 'Composing from the reference') : 'Composing', onProgress, isCancelled, onFail });
+  const out = [];
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const res of results) {
+    if (!res || !res.file) continue;
+    const data = Buffer.from(await (await fetch(srv.url + res.file)).arrayBuffer());
+    const dest = uniq(path.join(outDir, `${name}.mp3`));
+    fs.writeFileSync(dest, data);
+    out.push(dest);
+  }
+  if (!out.length) throw new Error('Music engine returned no audio.');
+  return out;
 }
 
 // ---------- generation: music / image / video ----------
@@ -166,4 +221,4 @@ async function generate(task, params, outDir, { onProgress, isCancelled } = {}) 
 function need(s, k) { if (!s.keys[k]) throw new Error(`Add your ${k} API key in AI setup first.`); return s.keys[k]; }
 function aspectName(a) { return !a ? '16:9' : a >= 1.5 ? '16:9' : a <= 0.7 ? '9:16' : '1:1'; }
 
-module.exports = { status, write, warmup, transcribe, generate, downloadModel, TASKS, recommend };
+module.exports = { status, write, warmup, analyzeMusic, transcribe, generate, downloadModel, TASKS, recommend };

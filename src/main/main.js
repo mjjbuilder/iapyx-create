@@ -128,6 +128,17 @@ handle('project:transcripts', dir => {
 handle('project:transcript', (dir, id) => { try { return JSON.parse(fs.readFileSync(path.join(dir, '.iapyx', 'transcripts', id + '.json'), 'utf8')); } catch { return null; } });
 
 // Voiceover takes recorded in the app (webm/opus from the mic).
+// A hummed or played tune to guide the music model. Saved as WAV next to the other references.
+handle('tune:save', async (dir, bytes) => {
+  const d = path.join(dir, 'assets', 'music-references'); fs.mkdirSync(d, { recursive: true });
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+  const tmp = path.join(d, `.tune_${stamp}.webm`);
+  fs.writeFileSync(tmp, Buffer.from(bytes));
+  const out = require('../core/util').uniq(path.join(d, `my_tune_${stamp}.wav`));
+  try { await media.ffmpeg(['-y', '-i', tmp, '-ac', '2', '-ar', '48000', out]); return out; }
+  catch { const keep = out.replace(/\.wav$/, '.webm'); fs.renameSync(tmp, keep); return keep; }
+  finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+});
 handle('voice:save', (dir, bytes, ext) => {
   const d = path.join(dir, 'assets', 'voiceover'); fs.mkdirSync(d, { recursive: true });
   const n = fs.readdirSync(d).filter(f => f.startsWith('take')).length + 1;
@@ -164,6 +175,10 @@ handle('ai:generate', (dir, task, params) => job('gen-' + task, async (progress,
   const sub = params.sub || OUT[task];
   const files = await ai.generate(task, params, path.join(dir, 'assets', sub), { onProgress: progress, isCancelled: () => state.cancelled });
   return { files, task, params };
+}));
+handle('ai:analyzeMusic', file => job('listen', async (progress, state) => {
+  state.cancel = () => runtime.stopMusic();
+  return ai.analyzeMusic(file, { onProgress: progress, isCancelled: () => state.cancelled });
 }));
 handle('ai:write', (dir, messages) => job('write', async (progress, state) => {
   const ctrl = new AbortController();
