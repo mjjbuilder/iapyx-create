@@ -19,7 +19,7 @@ const S = {
 };
 
 const STAGES = [
-  ['title', 'Title & thumbnail'], ['music', 'Music'], ['script', 'Script'], ['shoot', 'Shot list & footage'],
+  ['title', 'Title & thumbnail'], ['script', 'Script'], ['music', 'Music'], ['shoot', 'Shot list & footage'],
   ['voice', 'Voiceover'], ['aifootage', 'AI footage'], ['edit', 'Edit'], ['premiere', 'Premiere & feedback'],
   ['render', 'Render & publish'], ['wrap', 'Wrap-up']
 ];
@@ -131,14 +131,14 @@ function renderPlayer() {
   const el = $('#player');
   if (!el.dataset.ready) {
     el.innerHTML = `<button class="ghost tiny" id="pl-prev">⏮</button><audio id="pl-audio" controls></audio><button class="ghost tiny" id="pl-next">⏭</button>
-      <label><input type="checkbox" id="pl-loop" checked> loop playlist</label><span class="np" id="pl-np">Playlist is empty. Generate music in stage 2.</span>`;
+      <label><input type="checkbox" id="pl-loop" checked> loop playlist</label><span class="np" id="pl-np">Playlist is empty. Generate music in stage 3.</span>`;
     el.dataset.ready = 1;
     $('#pl-audio').addEventListener('ended', () => { if (P.i < P.list.length - 1 || $('#pl-loop').checked) playAt((P.i + 1) % P.list.length); });
     $('#pl-prev').onclick = () => playAt((P.i - 1 + P.list.length) % P.list.length);
     $('#pl-next').onclick = () => playAt((P.i + 1) % P.list.length);
   }
 }
-function setPlaylist(tracks) { P.list = tracks; if (!tracks.length) $('#pl-np').textContent = 'Playlist is empty. Generate music in stage 2.'; }
+function setPlaylist(tracks) { P.list = tracks; if (!tracks.length) $('#pl-np').textContent = 'Playlist is empty. Generate music in stage 3.'; }
 function playAt(i, src) {
   if (src) { const k = P.list.findIndex(t => abs(t.src) === abs(src)); if (k >= 0) i = k; else { P.list.push({ src }); i = P.list.length - 1; } }
   const t = P.list[i]; if (!t) return;

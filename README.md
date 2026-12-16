@@ -9,8 +9,8 @@ It follows the way a creator actually works:
 | # | Stage | What you do | AI that helps (local by default) |
 |---|-------|-------------|------------------|
 | 1 | **Title & thumbnail** | Working title, brief, thumbnail framing (drag to move, scroll to zoom, export at YouTube's 3840×2160 or Shorts 2160×3840) | Title and thumbnail ideas, Z-Image thumbnails |
-| 2 | **Music** | Paste Spotify/YouTube references, generate a royalty-free soundtrack, build a playlist that keeps playing while you work | References → style prompt; ACE-Step 1.5 music |
-| 3 | **Script** | Write while the music plays; word count and read time | Outline, hooks, tighten, honest notes, shot list |
+| 2 | **Script** | Write the story; word count and read time | Outline, hooks, tighten, honest notes, shot list |
+| 3 | **Music** | Score my script: music matched to the script's mood and length; reference songs by link, file or humming; playlist that keeps playing while you work | Script → music prompt; ACE-Step 1.5 or Stable Audio 3 |
 | 4 | **Shot list & footage** | Film what's missing; link shoot folders from your drives | — |
 | 5 | **Voiceover** | Record takes against a scrolling teleprompter | Transcription for captions |
 | 6 | **AI footage** | Turn script beats into b-roll, or animate old photos | Scene prompts; Wan 2.2 |

@@ -60,6 +60,8 @@ function musicCaption(prompt, noDrums) {
   const kept = prompt.split(',').map(t => t.replace(RHYTHM_WORDS, '').replace(/\s+/g, ' ').trim()).filter(t => t && !/^(style|production)$/i.test(t));
   return [...kept, 'beatless', 'rubato', 'free time', 'ambient', 'cinematic film score', 'intimate'].join(', ');
 }
+function scriptWords() { return (S.docs['script.md'] || '').replace(/[#>*_\-\[\]]/g, ' ').split(/\s+/).filter(Boolean).length; }
+function scriptHash() { let h = 0; for (const c of (S.docs['script.md'] || '').trim()) h = (h * 31 + c.charCodeAt(0)) | 0; return h; }
 VIEWS.music = async el => {
   const p = S.project;
   p.references = p.references || []; p.playlist = p.playlist || []; p.refAudio = p.refAudio || [];
@@ -71,7 +73,10 @@ VIEWS.music = async el => {
   for (const f of files) if (f.kind === 'audio' && !p.playlist.some(t => abs(t.src) === f.path)) p.playlist.push({ src: rel(f.path), title: f.name, rating: 0 });
   setPlaylist(p.playlist);
   const cfg = S.settings.ai.music;
-  el.innerHTML = head('Music', 'Generate the soundtrack first and keep it playing while you write. All generated music is royalty-free.') + `
+  el.innerHTML = head('Music', 'The soundtrack follows your script. All generated music is royalty-free.') + `
+  <div class="card"><div class="row"><div style="flex:1"><h3 style="margin:0">Score my script</h3>
+    <p class="small muted" style="margin:4px 0 0">${scriptWords() < 50 ? 'Write the script in stage 2 first. Music then matches its mood and length.' : S.scoring ? 'Reading your script and writing the music prompt…' : p.musicScriptHash === scriptHash() ? `Matched to the current script (${scriptWords()} words, about ${clock(scriptWords() / 150 * 60)}). Tracks appear in the playlist as they finish.` : 'Your script changed since the last score.'}</p></div>
+    <button id="m-score" ${S.scoring || scriptWords() < 50 ? 'disabled' : ''}>${S.scoring ? 'Scoring…' : p.musicScriptHash ? 'Score it again' : 'Score my script'}</button></div></div>
   <div class="cols"><div>
     <div class="card"><h3>Reference songs</h3><p class="small muted">Paste a YouTube or Spotify link (or add an audio file) of a song with the feeling you want. <b>Listen</b> has the music model hear it and describe its style, tempo and key. Pick one to guide generation. Files are copied into this project; your originals aren't touched.</p>
       <div class="list">${p.refAudio.map((r, i) => `<div class="item" style="align-items:flex-start"><input type="radio" name="refuse" data-refuse="${i}" ${p.refUse === i ? 'checked' : ''} title="Guide generation with this song" style="margin-top:4px">
@@ -146,7 +151,7 @@ VIEWS.music = async el => {
     b.disabled = true; b.textContent = 'Listening…';
     try { await listenTo(p.refAudio[+b.dataset.listen].src); } finally { if (S.stage === 'music') render(); }
   }; });
-  $('#m-toprompt').onclick = async () => {
+  const writePrompt = async () => {
     const refs = p.references.map(r => `- ${r.url}${r.note ? ' (' + r.note + ')' : ''}`).join('\n');
     const heard = p.refAudio.filter(r => r.analysis).map(r => `- ${base(r.src)}: ${r.analysis.prompt}${r.analysis.bpm ? ', ' + r.analysis.bpm + ' bpm' : ''}${r.analysis.keyscale ? ', ' + r.analysis.keyscale : ''}`).join('\n');
     const t = await aiWrite(`Write the soundtrack prompt for this video. Base it on what the script is about and how it should feel (read the script and brief), and on the reference songs.
@@ -156,11 +161,11 @@ Links the creator noted:
 ${refs || '(none)'}
 ${p.musicNoDrums ? 'The creator wants a beatless track. Do NOT mention drums, beats, percussion, lo-fi, hip-hop or rhythm at all, not even to exclude them: the music model adds whatever words it sees. Describe only the instruments and textures that ARE in the music.\n' : ''}
 Write ONE specific music-generation prompt as comma-separated tags: instruments, mood and how it builds, tempo in bpm, texture and production. Be specific to this story, not generic. Do not name artists or songs. Output only the prompt.`, null);
-    p.musicPrompt = t.replace(/^["'`]+|["'`]+$/g, '').split('\n')[0]; saveProject(); render();
+    p.musicPrompt = t.replace(/^["'`]+|["'`]+$/g, '').split('\n')[0]; saveProject();
   };
-  $('#m-gen').onclick = async () => {
+  $('#m-toprompt').onclick = async () => { await writePrompt(); render(); };
+  const generate = (n) => {
     if (!p.musicPrompt) return toast('Write a style prompt first', true);
-    const n = Math.max(1, Math.min(6, +$('#m-n').value || 1));
     toast(`Generating ${n} track${n > 1 ? 's' : ''}…`);
     for (let i = 0; i < n; i++) {
       const ref = p.refUse != null && p.refAudio[p.refUse] ? { file: abs(p.refAudio[p.refUse].src), mode: p.refMode, strength: +p.refStrength } : null;
@@ -171,6 +176,24 @@ Write ONE specific music-generation prompt as comma-separated tags: instruments,
       });
     }
   };
+  $('#m-gen').onclick = () => generate(Math.max(1, Math.min(6, +$('#m-n').value || 1)));
+
+  // Score the script: the writing model reads the script (and brief, and any references it
+  // heard), writes the music prompt, sets the length to the script's spoken length, and
+  // generates. Runs by itself when the script has changed since the last time.
+  const scoreScript = async () => {
+    if (scriptWords() < 50) return toast('Write the script first (stage 2), then the music follows it.', true);
+    S.scoring = true; render();
+    try {
+      await writePrompt();
+      p.musicSeconds = Math.round(Math.min(S.settings.ai.music.model.includes('/') ? 380 : 600, scriptWords() / 150 * 60 + 15));
+      p.musicScriptHash = scriptHash();
+      saveProject();
+      generate(2);
+    } finally { S.scoring = false; if (S.stage === 'music') render(); }
+  };
+  $('#m-score').onclick = scoreScript;
+  if (!S.scoring && scriptWords() >= 50 && p.musicScriptHash !== scriptHash() && !Object.values(S.jobs).some(j => /gen-music|write/.test(j.kind || ''))) { S.scoreTried = S.scoreTried || {}; if (!S.scoreTried[scriptHash()]) { S.scoreTried[scriptHash()] = true; setTimeout(() => scoreScript().catch(() => {}), 0); } }
   $('#m-imp').onclick = async () => { const f = await call('dialog:files', 'Music you have a license for', ['audio']); if (f.length) { await call('project:importAssets', S.dir, 'music', f); render(); } };
   $$('[data-play]', el).forEach(b => { b.onclick = () => playAt(+b.dataset.play); });
   $$('[data-rate]', el).forEach(s => { s.onclick = () => { const [i, n] = s.dataset.rate.split(':').map(Number); p.playlist[i].rating = p.playlist[i].rating === n ? 0 : n; saveProject(); render(); }; });
@@ -184,7 +207,7 @@ Write ONE specific music-generation prompt as comma-separated tags: instruments,
 // ---------- 3. Script ----------
 VIEWS.script = el => {
   const words = (S.docs['script.md'] || '').replace(/[#>*_\-\[\]]/g, ' ').split(/\s+/).filter(Boolean).length;
-  el.innerHTML = head('Script', 'Write while the music plays. Read time is at a natural 150 words a minute.') + `
+  el.innerHTML = head('Script', 'Write the story first; the music in the next stage follows it. Read time is at a natural 150 words a minute.') + `
   <div class="cols"><div><div class="card">${docEditor('script.md', 26)}
     <div class="row small muted" style="margin-top:6px"><span id="s-wc">${words} words · about ${clock(words / 150 * 60)} spoken</span></div></div></div>
   <div><div class="card"><h3>Writing help</h3>${backendNote('write')}
