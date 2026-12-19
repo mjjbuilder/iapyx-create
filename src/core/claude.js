@@ -26,7 +26,7 @@ const MODELS = [
 // Find the Claude Code program. Native installer: %USERPROFILE%\.local\bin\claude.exe.
 // npm install: claude.cmd next to node_modules\@anthropic-ai\claude-code\cli.js (run with node).
 function findClaude(settings = {}) {
-  if (settings.cliPath) return { cmd: settings.cliPath, pre: [] };
+  if (settings.cliPath) return /\.m?js$/i.test(settings.cliPath) ? { cmd: 'node', pre: [settings.cliPath] } : { cmd: settings.cliPath, pre: [] };
   if (process.platform !== 'win32') return { cmd: 'claude', pre: [] };
   const dirs = [path.join(os.homedir(), '.local', 'bin'), ...String(process.env.PATH || '').split(';').filter(Boolean)];
   for (const d of dirs) {
