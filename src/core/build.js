@@ -17,7 +17,7 @@ const crypto = require('crypto');
 const media = require('./media');
 const grade = require('./grade');
 const { Ass } = require('./ass');
-const { segLen, fpsOf } = require('./edit');
+const { segLen, fpsOf, cuePlacements } = require('./edit');
 
 const PROFILES = {
   'YouTube 1080p': { width: 1920, height: 1080, crf: 18, preset: 'medium' },
@@ -159,7 +159,25 @@ class Builder {
     const mm = p.musicMix;
     const tracks = (p.music || []).filter(m => fs.existsSync(abs(this.dir, m.src)));
     const fc = [];
-    if (tracks.length && mm.volume > 0) {
+    const cues = cuePlacements(p, D).filter(c => fs.existsSync(abs(this.dir, c.track)));
+    if (cues.length && mm.volume > 0) {
+      // the score: each cue is its own slice of a song, placed, levelled and faded
+      cues.forEach(c => args.push('-ss', String(c.trackIn), '-t', (c.end - c.at + 0.05).toFixed(3), '-i', abs(this.dir, c.track)));
+      cues.forEach((c, i) => {
+        const L = c.end - c.at, ms = Math.round(c.at * 1000);
+        const fi = Math.min(c.fadeIn || 0, L / 2), fo = Math.min(c.fadeOut || 0, L / 2);
+        fc.push(`[${i + 1}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:${L.toFixed(3)},asetpts=N/SR/TB,volume=${((c.level || 100) / 100).toFixed(3)}` +
+          (fi ? `,afade=t=in:st=0:d=${fi}` : '') + (fo ? `,afade=t=out:st=${Math.max(0, L - fo).toFixed(3)}:d=${fo}` : '') + `,adelay=${ms}|${ms}[c${i}]`);
+      });
+      const vol = (mm.volume / 100).toFixed(3);
+      const mutes = (mm.mute || []).filter(r => r.end > r.start).map(r => `between(t,${(+r.start).toFixed(2)},${(+r.end).toFixed(2)})`);
+      const muteExpr = mutes.length ? `,volume='if(${mutes.join('+')},0,1)':eval=frame` : '';
+      fc.push(`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest,apad,atrim=0:${D.toFixed(3)},volume=${vol}${muteExpr}[music]`);
+      fc.push('[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=2[voice][key]');
+      if (mm.duck) fc.push('[music][key]sidechaincompress=threshold=0.03:ratio=6:attack=30:release=600[bed]');
+      else fc.push('[key]anullsink', '[music]anull[bed]');
+      fc.push('[voice][bed]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]');
+    } else if (tracks.length && mm.volume > 0) {
       // repeat the playlist until it covers the whole video
       const seq = [];
       let L = 0;

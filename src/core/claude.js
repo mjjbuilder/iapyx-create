@@ -2,6 +2,8 @@
 //   revise()   turn timestamped review notes into a new edit
 //   titles()   title ideas from the script
 //   scriptNotes()  honest notes on the script
+//   scoreMusic()   place his songs (and parts of songs) to fit the mood of each moment
+//   matchBroll()   pick b-roll from the footage library
 const Anthropic = require('@anthropic-ai/sdk');
 const { KEYS } = require('./grade');
 const { locate, segLen } = require('./edit');
@@ -65,9 +67,11 @@ const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m *
 const num = { type: 'number' };
 const BROLL_ITEM = { type: 'object', additionalProperties: false, required: ['at', 'dur', 'id', 'srcIn', 'why'],
   properties: { at: { type: 'number' }, dur: { type: 'number' }, id: { type: 'string' }, srcIn: { type: 'number' }, why: { type: 'string' } } };
+const CUE_ITEM = { type: 'object', additionalProperties: false, required: ['track', 'at', 'end', 'trackIn', 'level', 'fadeIn', 'fadeOut', 'why'],
+  properties: { track: { type: 'integer' }, at: num, end: num, trackIn: num, level: num, fadeIn: num, fadeOut: num, why: { type: 'string' } } };
 const REVISE_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['summary', 'notes', 'segments', 'grade', 'musicMix', 'broll'],
+  required: ['summary', 'notes', 'segments', 'grade', 'musicMix', 'broll', 'cues'],
   properties: {
     summary: { type: 'string' },
     notes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'done', 'reply'],
@@ -76,6 +80,7 @@ const REVISE_SCHEMA = {
       properties: { clip: { type: 'string' }, in: num, out: num } } },
     grade: { type: 'object', additionalProperties: false, required: KEYS, properties: Object.fromEntries(KEYS.map(k => [k, num])) },
     broll: { type: 'array', items: BROLL_ITEM },
+    cues: { type: 'array', items: CUE_ITEM },
     musicMix: { type: 'object', additionalProperties: false, required: ['volume', 'duck', 'fadeIn', 'fadeOut', 'mute'],
       properties: { volume: num, duck: { type: 'boolean' }, fadeIn: num, fadeOut: num,
         mute: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['start', 'end'], properties: { start: num, end: num } } } } }
@@ -92,10 +97,11 @@ What you can change:
 - musicMix: volume 0..100 (music level under the voice; 18 is a typical bed), duck (lower music while talking), fadeIn/fadeOut seconds, mute: preview-time ranges [{start,end}] where music is silent. Mute times refer to the NEW edit's timeline, so recompute them after you change segments.
 
 - broll: cutaways that cover the talking head while the voice keeps playing. Each is {at: preview second where it starts, dur: seconds (2 to 8), id: a clip id from the footage catalog, srcIn: second inside that clip to start from, why}. Return the full list you want (keep the ones that still fit, with their current at/id/srcIn; drop or replace the ones a note objects to). If there is no catalog, return the current list unchanged. B-roll positions are in NEW edit time, so recompute them if you change segments.
+- cues: the music score. Each cue plays song number "track" from trackIn seconds (into the song) over at..end of the video (preview seconds), at level 0-150 percent of musicMix.volume, with fadeIn/fadeOut seconds. Return the full list. If the current score is empty, return [] and use musicMix (the songs then simply play in order). If a note asks for a different song or a different part of a song somewhere, change the cues; song shapes (energy, sections) are listed under Music tracks. Cue times are in NEW edit time.
 
-You cannot hear the audio or see the picture. You only know the notes, the timing and the clip names. If a note needs something you can't do (new footage, captions, a different song, text on screen), mark it done=false and say briefly why in reply. Replies are one short sentence each, written to the creator. summary is one or two sentences on what changed.`;
+You cannot hear the audio or see the picture. You only know the notes, the timing, the clip names and the measured song shapes. If a note needs something you can't do (new footage, captions, a song he hasn't added, text on screen), mark it done=false and say briefly why in reply. Replies are one short sentence each, written to the creator. summary is one or two sentences on what changed.`;
 
-async function revise(settings, p, notes, script = '', { lines = [], catalog = [], placements = [] } = {}) {
+async function revise(settings, p, notes, script = '', { lines = [], catalog = [], placements = [], tracks = [], cues = [] } = {}) {
   // test hook: a canned answer instead of a real API call
   if (process.env.IAPYX_FAKE_REVISE) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_REVISE, 'utf8'));
   const clips = p.clips.map(c => ({ id: c.id, name: c.name, duration: +c.duration.toFixed(2) }));
@@ -121,14 +127,16 @@ ${JSON.stringify(segs)}
 
 Current grade: ${JSON.stringify(p.grade)}
 Current musicMix: ${JSON.stringify({ volume: p.musicMix.volume, duck: p.musicMix.duck, fadeIn: p.musicMix.fadeIn, fadeOut: p.musicMix.fadeOut, mute: p.musicMix.mute })}
-Music tracks: ${p.music.map(m => m.name).join(', ') || 'none'}
+Music tracks (number: shape):
+${tracks.length ? tracks.map((t, i) => `${i}. ${t.profile}`).join('\n') : 'none'}
+Current score (cues): ${JSON.stringify(cues)}
 ${lines.length ? `\nWhat is said, with preview times:\n${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}\n` : ''}
 Current b-roll: ${JSON.stringify(placements.map(b => ({ at: b.at, dur: b.dur, id: b.lib, srcIn: b.srcIn, why: b.why })))}
 
 Notes to address:
 ${JSON.stringify(noteList, null, 1)}
 
-Return the complete new edit (all segments, not just changed ones), the full grade, the full musicMix, and one entry per note.`;
+Return the complete new edit (all segments, not just changed ones), the full grade, the full musicMix, the full b-roll and cue lists, and one entry per note.`;
   const system = REVISE_SYSTEM + (catalog.length ? `\n\nFootage catalog (for b-roll), one clip per line: id | date | seconds | description | tags\n${catalogText(catalog)}` : '');
   return ask(settings, { system, prompt, schema: REVISE_SCHEMA, effort: 'high', cacheSystem: catalog.length > 0 });
 }
@@ -162,6 +170,45 @@ Return the complete b-roll list.`;
   return ask(settings, { system: BROLL_SYSTEM + '\n' + catalogText(catalog), prompt, schema: BROLL_SCHEMA, effort: 'high', cacheSystem: true });
 }
 
+const SCORE_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'cues'],
+  properties: { summary: { type: 'string' }, cues: { type: 'array', items: CUE_ITEM } } };
+
+const SCORE_SYSTEM = `You score a creator's talking-head YouTube video with his own music files, like a film editor choosing where each song and each part of a song goes.
+
+You can't hear the songs. Each one was measured on his computer: length, tempo, energy over time (0-100), brightness (how much high end, 0-100), and sections labelled intro / quiet / build / peak / drop / steady / outro with their times. Treat energy and sections as the shape of the song: low, dark, slow parts feel reflective or sad; builds feel like rising hope or tension; peaks feel big and triumphant; bright, fast songs feel upbeat. Song names can hint at mood too.
+
+You also get what he says with times, frames from the cut, and the b-roll that covers him. Read the emotional arc of the video: the hook, heavy or vulnerable moments, turning points, the hopeful or resolved ending.
+
+Make cues. Each cue plays one song from trackIn (seconds into that song) for the span at..end of the video (preview seconds). Match the part of the song to the moment: start a song at a quiet section under a heavy story, line a build up with a turning point, let a peak land on the most uplifting line or a b-roll montage, and end the video on a song's real ending (outro) when you can, by choosing trackIn so the song's end meets the video's end. Leave gaps with no music where silence hits harder (a key confession or a pause). Change songs at moments where the mood changes, not mid-sentence. Cues may overlap by a few seconds for a crossfade; give both fades then. Don't loop a short song; use another song or leave a gap. You don't have to use every song.
+
+level is 0-150 percent of his music volume setting: about 100 for normal, 60-80 under quiet heavy talk, 120-150 for music-led moments with no talking. fadeIn/fadeOut are seconds (0-10). The app ducks music under his voice automatically. why: a few words on the pairing, written for him. summary: two or three plain sentences on the overall plan.`;
+
+async function scoreMusic(settings, p, { tracks, lines = [], frames = [], placements = [], total, ask: extra = '' }) {
+  // test hook: a canned answer instead of a real API call
+  if (process.env.IAPYX_FAKE_SCORE) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_SCORE, 'utf8'));
+  if (!tracks.length) throw new Error('Add music on the Footage & music page first.');
+  const text = `Video: "${p.workingTitle || p.name}", ${fmt(total)} long (${total.toFixed(1)} s).
+
+His songs (use the number as track):
+${tracks.map((t, i) => `${i}. ${t.profile}`).join('\n')}
+
+${lines.length ? `What he says, with preview times (seconds):\n${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}` : 'No transcript is available; go by the frames and the title.'}
+${placements.length ? `\nB-roll cutaways (he keeps talking under them): ${placements.map(b => `${b.at.toFixed(1)}-${(b.at + b.dur).toFixed(1)}: ${b.desc || b.why}`).join('; ')}\n` : ''}${(p.musicPlan || []).length ? `\nCurrent score (keep what still fits): ${JSON.stringify(cuePlacementsBrief(p, total))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
+${frames.length ? `The images after this are frames from the cut, each labelled with its time.` : ''}
+Return the complete list of cues.`;
+  const content = [{ type: 'text', text }];
+  for (const f of frames) {
+    content.push({ type: 'text', text: `Frame at ${f.t.toFixed(1)} s:` });
+    content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: f.data.toString('base64') } });
+  }
+  return ask(settings, { system: SCORE_SYSTEM, content, schema: SCORE_SCHEMA, effort: 'high' });
+}
+
+function cuePlacementsBrief(p, total) {
+  const { cuePlacements } = require('./edit');
+  return cuePlacements(p, total).map(c => ({ song: c.name, at: c.at, end: c.end, trackIn: c.trackIn, level: c.level, why: c.why }));
+}
+
 const TITLES_SCHEMA = { type: 'object', additionalProperties: false, required: ['titles'],
   properties: { titles: { type: 'array', items: { type: 'string' } } } };
 
@@ -180,4 +227,4 @@ async function scriptNotes(settings, p, script = '') {
   });
 }
 
-module.exports = { ask, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };
+module.exports = { ask, scoreMusic, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };

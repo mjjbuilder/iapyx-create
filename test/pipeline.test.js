@@ -13,6 +13,7 @@ const archive = require('../src/core/archive');
 const { Builder, gradeStill, pieces } = require('../src/core/build');
 const { Library } = require('../src/core/library');
 const transcript = require('../src/core/transcript');
+const musicfeat = require('../src/core/musicfeat');
 
 const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
 
@@ -153,6 +154,36 @@ const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}: ${a} vs
   assert(fs.readFileSync(path.join(pl.projectDest, 'script.md'), 'utf8').includes('new line'), 'backup updated');
   assert.strictEqual(fs.statSync(talk).size, footageBefore, 'footage untouched');
   assert(fs.existsSync(talk), 'footage not moved');
+
+  // music: measure a song (quiet 8 s, loud 8 s), then a two-cue score that follows the edit
+  const song2 = path.join(tmp, 'quiet-then-loud.wav');
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', "aevalsrc='(if(lt(t,8),0.02,0.6))*sin(2*PI*330*t)*(lt(mod(t\\,0.5)\\,0.1)+0.3)':s=44100:d=16", song2]);
+  const a = await musicfeat.analyze(song2);
+  near(a.duration, 16, 0.2, 'song length');
+  assert(a.energy[3] < a.energy[12] - 20, 'loud part measured louder: ' + a.energy.join(','));
+  assert(a.sections.length >= 2, 'quiet and loud sections: ' + JSON.stringify(a.sections));
+  const cached = await musicfeat.analyzeCached(dir, song2);
+  assert.deepStrictEqual(cached.energy, a.energy, 'cache');
+  assert(/Sections:/.test(musicfeat.describe('quiet-then-loud', a)));
+  await edit.addMusic(dir, p, [song2]);
+  const tracks = p.music.map(m => ({ ...m }));
+  const T = edit.totalLength(p);
+  p.musicPlan = edit.anchorCues(p, [
+    { track: 1, at: 0, end: 2, trackIn: 2, level: 80, fadeIn: 0.5, fadeOut: 0.5, why: 'quiet open' },
+    { track: 1, at: 2, end: T, trackIn: 9, level: 120, fadeIn: 0.3, fadeOut: 1, why: 'big finish' },
+    { track: 7, at: 1, end: 2, trackIn: 0, level: 100, fadeIn: 0, fadeOut: 0, why: 'no such song' }], tracks);
+  assert.strictEqual(p.musicPlan.length, 2, 'unknown song dropped');
+  assert.strictEqual(p.musicPlan[0].startAnchor, 'start'); assert.strictEqual(p.musicPlan[1].endAnchor, 'end');
+  let cp = edit.cuePlacements(p);
+  near(cp[1].at, 2, 0.05, 'second cue starts at 2 s'); near(cp[1].end, T, 0.01, 'runs to the end');
+  const scored = await new Builder(dir, p).build('preview', path.join(dir, '.iapyx', 'scored.mp4'));
+  const si = await media.probe(scored.file);
+  near(si.duration, T, 0.3, 'scored preview length'); assert(si.hasAudio, 'scored preview has sound');
+  edit.snapshot(p, 'cut for cues'); edit.cutRange(p, 0.5, 1);
+  cp = edit.cuePlacements(p);
+  near(cp[1].at, 1.5, 0.05, 'cue moved with its words after a cut');
+  edit.undo(p);
+  near(edit.cuePlacements(p)[1].at, 2, 0.05, 'undo restores');
 
   console.log('All pipeline tests passed.');
   fs.rmSync(tmp, { recursive: true, force: true });

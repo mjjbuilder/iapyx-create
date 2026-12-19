@@ -11,6 +11,7 @@ const grade = require('../core/grade');
 const claude = require('../core/claude');
 const archive = require('../core/archive');
 const transcript = require('../core/transcript');
+const musicfeat = require('../core/musicfeat');
 const { Library } = require('../core/library');
 const { Builder, PROFILES, gradeStill, endCardLength } = require('../core/build');
 
@@ -114,7 +115,7 @@ handle('project:create', (dir, name) => { const r = project.create(dir, name); p
 handle('project:open', dir => { const r = project.open(dir); project.recents(recentsFile(), dir); return r; });
 // The UI sends only the top-level fields it changed, so it never overwrites work a
 // background job (put together, revise) saved in the meantime.
-const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll']);
+const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll', 'musicPlan']);
 handle('project:patch', (dir, patch) => locked(dir, () => {
   const p = load(dir);
   for (const [k, v] of Object.entries(patch || {})) if (UI_FIELDS.has(k)) p[k] = v;
@@ -206,7 +207,9 @@ handle('edit:revise', dir => job('revise', async (progress, state) => {
   const tr = transcript.load(dir, p0);
   const lines = Object.keys(tr).length ? transcript.linesForEdit(p0, tr) : [];
   const catalog = lib.catalog({ exclude: [p0.footageFolder].filter(Boolean) });
-  const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0) });
+  const tracks = await trackProfiles(dir, p0);
+  const total0 = edit.totalLength(p0);
+  const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0), tracks, cues: cuesForClaude(p0, tracks, total0) });
   if (state.cancelled) throw new Error('Cancelled');
   const p = await locked(dir, () => {
     const p = load(dir);
@@ -215,6 +218,7 @@ handle('edit:revise', dir => job('revise', async (progress, state) => {
     edit.snapshot(p, 'Before revising from notes');
     Object.assign(p, e);
     if (catalog.length && Array.isArray(r.broll)) p.broll = edit.anchorBroll(p, r.broll, catalog);
+    if (Array.isArray(r.cues) && ((p.musicPlan || []).length || r.cues.length)) p.musicPlan = edit.anchorCues(p, r.cues, tracks);
     p.revision++;
     for (const a of r.notes || []) {
       const n = p.notes.find(x => x.id === a.id);
@@ -277,6 +281,77 @@ handle('broll:find', (dir, request) => job('broll', async (progress, state) => {
     return save(dir, p);
   });
   return { summary: r.summary, count: p.broll.length, ...(await preview(dir, p, progress, state, 0.5)) };
+}));
+// ---- music: listen to each song, then let Claude score the cut ----
+const absIn = (dir, f) => path.isAbsolute(f) ? f : path.join(dir, f);
+async function trackProfiles(dir, p, progress = () => {}) {
+  const out = [];
+  const music = (p.music || []).filter(m => fs.existsSync(absIn(dir, m.src)));
+  for (const [i, m] of music.entries()) {
+    progress({ stage: `Listening to ${m.name} (${i + 1} of ${music.length})…` });
+    const a = await musicfeat.analyzeCached(dir, absIn(dir, m.src));
+    out.push({ ...m, duration: a.duration || m.duration, a, profile: musicfeat.describe(m.name, a) });
+  }
+  return out;
+}
+// cues as Claude sees them: song number instead of file path
+const cuesForClaude = (p, tracks, total) => edit.cuePlacements(p, total).map(c => ({
+  track: tracks.findIndex(t => t.src === c.track), at: c.at, end: c.end, trackIn: c.trackIn, level: c.level, fadeIn: c.fadeIn, fadeOut: c.fadeOut, why: c.why })).filter(c => c.track >= 0);
+async function previewFrames(dir, total, n = 12) {
+  const file = path.join(dir, '.iapyx', 'preview.mp4');
+  const frames = [];
+  for (let i = 0; i < n; i++) {
+    const t = total * (i + 0.5) / n;
+    try {
+      const { out } = await media.run(media.ffmpegPath(), ['-hide_banner', '-nostdin', '-v', 'error', '-ss', t.toFixed(2), '-i', file,
+        '-frames:v', '1', '-vf', 'scale=320:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '6', '-'], { binary: true });
+      if (out.length) frames.push({ t, data: out });
+    } catch { /* skip this one */ }
+  }
+  return frames;
+}
+handle('music:analyze', dir => job('listen', async progress => {
+  const tracks = await trackProfiles(dir, load(dir), progress);
+  return tracks.map(t => ({ src: t.src, name: t.name, duration: t.duration, bpm: t.a.bpm, energy: t.a.loudness, brightness: t.a.brightness, sections: t.a.sections }));
+}));
+handle('music:cues', dir => edit.cuePlacements(load(dir)));
+handle('music:score', (dir, request) => job('score', async (progress, state) => {
+  const s = settings.get();
+  let p0 = load(dir);
+  if (!p0.segments.length) throw new Error('Put the video together first.');
+  if (!(p0.music || []).length) throw new Error('Add your music on the Footage & music page first.');
+  const tracks = await trackProfiles(dir, p0, x => progress({ ...x, pct: 0.05 }));
+  if (state.cancelled) throw new Error('Cancelled');
+  let tr = transcript.load(dir, p0);
+  const key = (s.elevenlabs || {}).apiKey;
+  if (key && p0.clips.some(c => c.hasAudio && !tr[c.id])) {
+    tr = await transcript.elevenlabs(dir, p0, key, { onProgress: x => progress({ stage: x.stage, pct: 0.1 + (x.pct || 0) * 0.15 }), isCancelled: () => state.cancelled });
+  }
+  if (p0.previewRevision !== p0.revision) { await preview(dir, p0, x => progress({ stage: x.stage, pct: 0.25 + (x.pct || 0) * 0.15 }), state); p0 = load(dir); }
+  const total = edit.totalLength(p0);
+  progress({ stage: 'Watching the cut…', pct: 0.42 });
+  const frames = await previewFrames(dir, total);
+  progress({ stage: `Claude is pairing ${tracks.length} song${tracks.length > 1 ? 's' : ''} with the video…`, pct: 0.45 });
+  const lines = Object.keys(tr).length ? transcript.linesForEdit(p0, tr) : [];
+  const r = await claude.scoreMusic(s.claude, p0, { tracks, lines, frames, placements: edit.brollPlacements(p0), total, ask: request || '' });
+  if (state.cancelled) throw new Error('Cancelled');
+  const p = await locked(dir, () => {
+    const p = load(dir);
+    if (p.revision !== p0.revision) throw new Error('The edit changed while Claude was working. Press Match music again.');
+    edit.snapshot(p, 'Before matching music');
+    p.musicPlan = edit.anchorCues(p, r.cues, tracks, total);
+    p.revision++;
+    p.lastRevision = { at: new Date().toISOString(), summary: r.summary, revision: p.revision };
+    return save(dir, p);
+  });
+  return { summary: r.summary, count: p.musicPlan.length, ...(await preview(dir, p, progress, state, 0.6)) };
+}));
+handle('music:clear', dir => locked(dir, () => {
+  const p = load(dir);
+  edit.snapshot(p, 'Before going back to songs in order');
+  p.musicPlan = [];
+  p.revision++;
+  return save(dir, p);
 }));
 handle('broll:remove', (dir, id) => locked(dir, () => {
   const p = load(dir);

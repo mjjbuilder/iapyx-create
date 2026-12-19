@@ -10,7 +10,7 @@ A free, open-source desktop app for **simple talking-head videos**. Write the ti
 | 2 | **Script** | Write it, see the word count and time on camera, get honest notes from Claude before you film |
 | 3 | **Footage & music** | Pick the folder you filmed into and add your music files. **Put it together** cuts out the pauses (jump cuts), joins the clips in recording order, and lays the music under your voice, dipping it while you talk |
 | 4 | **Color** | Looks (Warm, Cool, Punchy, Film, Moody, Bright, Black & white) and sliders for exposure, contrast, saturation, warmth, tint, shadows, highlights and vignette, with a before/after frame. Optional .cube LUT |
-| 5 | **Review & revise** | Watch the preview. Press **N** to leave a note at that moment, **I**/**O** to mark a stretch, **X** to cut it. **Revise from notes** sends the notes to Claude, which changes the cut, color, music and b-roll, then rebuilds the preview. **Find b-roll** pulls clips from your footage library that match what you're saying. **Undo** goes back one change at a time |
+| 5 | **Review & revise** | Watch the preview. Press **N** to leave a note at that moment, **I**/**O** to mark a stretch, **X** to cut it. **Revise from notes** sends the notes to Claude, which changes the cut, color, music and b-roll, then rebuilds the preview. **Find b-roll** pulls clips from your footage library that match what you're saying. **Match music to the video** picks which song, and which part of it, plays under each moment. **Undo** goes back one change at a time |
 | 6 | **Render** | YouTube 1080p, YouTube 4K, or vertical 1080×1920. Optional fundraiser end card with a QR code |
 | 7 | **Archive** | Copies the footage folder to the archive drive's footage folder (e.g. `E:\0 - Footage\<shoot>`) and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
 
@@ -35,6 +35,7 @@ ffmpeg comes bundled. If `npm start` says Electron isn't installed, run `node no
 
 The app calls the Claude API with your key (it bills your Anthropic account; the key stays in the app's settings file on your PC). It's used for three things:
 
+- **Match music to the video**: Claude can't hear audio, so the app first measures each song on your computer: energy second by second, tempo, how bright it sounds, and its quiet, building, peak and outro sections (cached in `.iapyx/music`). Claude gets those song shapes plus what you say (the transcript), 12 frames from the cut and the b-roll, and places cues: a song, where to start inside it, when it plays in the video, its level and fades. Quiet parts go under heavy moments, builds under turning points, peaks on the big lines, and the video can end on a song's real ending. Cues are tied to your words, so they move with the edit. Notes can change them ("different song here"), and **Songs in order** goes back to the simple playlist.
 - **Revise from notes**: Claude gets your open notes (with where each one falls in the edit and in the source clip), the current edit, color and music settings, and your script for context. It sends back a complete new edit, which the app checks before using it. Each note gets a short reply saying what was done, or why it couldn't be (Claude can't see the picture or hear the audio, so it works from your notes and the timing).
 - **Title ideas** from your script and notes.
 - **Script notes** before you film.
@@ -67,7 +68,7 @@ The edit is a list of segments `{clip, in, out}`. Projects made with the older 1
 
 ## How it renders
 
-Each segment is encoded once (graded, scaled, constant frame rate) and cached by its content, so a revision only re-encodes the parts that changed. Segments are joined without re-encoding, then one pass mixes the music (looped to cover the video, ducked under speech, muted where notes asked, faded) and normalizes loudness to -14 LUFS. The preview uses the same steps at 720p, so what you review is what you get.
+Each segment is encoded once (graded, scaled, constant frame rate) and cached by its content, so a revision only re-encodes the parts that changed. Segments are joined without re-encoding, then one pass mixes the music (Claude's cues if you matched music, otherwise the playlist looped to cover the video; ducked under speech, muted where notes asked, faded) and normalizes loudness to -14 LUFS. The preview uses the same steps at 720p, so what you review is what you get.
 
 ## Development
 

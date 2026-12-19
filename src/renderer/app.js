@@ -349,8 +349,8 @@ VIEWS.footage = async el => {
         <label class="block">Silence level (dB, lower = only true silence)<input type="number" step="1" max="-10" min="-70" data-p="cut.noiseDb"></label>
       </div></div>
   </div><div>
-    <div class="card"><h3>Music</h3><p class="small muted">Your music files, played in order and looped to cover the video. They're copied into the project; your originals aren't touched.</p>
-      <div class="list">${p.music.map((m, i) => `<div class="item"><span class="grow">${esc(m.name)}</span><span class="small muted">${clock(m.duration)}</span>
+    <div class="card"><h3>Music</h3><p class="small muted">Your music files. They're copied into the project; your originals aren't touched. The app listens to each one (energy, tempo, quiet and big parts) so Claude can match songs to moments on the Review page. Until then they play in order.</p>
+      <div class="list">${p.music.map((m, i) => `<div class="item"><span class="grow">${esc(m.name)}<div class="small muted" data-mfeel="${esc(m.src)}"></div></span><span class="small muted">${clock(m.duration)}</span>
         <button class="ghost tiny" data-mplay="${i}">▶</button><button class="ghost tiny" data-mup="${i}" ${i ? '' : 'disabled'}>↑</button><button class="ghost tiny" data-mdel="${i}">Remove</button></div>`).join('')}</div>
       <audio id="m-audio" controls style="width:100%;margin:6px 0;${p.music.length ? '' : 'display:none'}"></audio>
       <div class="row"><button class="ghost" id="m-add">Add music files</button></div>
@@ -374,6 +374,14 @@ VIEWS.footage = async el => {
     const f = await call('dialog:files', 'Music files', ['audio']); if (!f.length) return;
     await flushSave(); adopt(await call('music:add', S.dir, f)); render();
   };
+  if (p.music.length && !busyKind('listen')) runJob('music:analyze', [S.dir]).then(list => {
+    if (S.stage !== 'footage') return;
+    for (const t of list) {
+      const d = $$('[data-mfeel]', el).find(x => x.dataset.mfeel === t.src); if (!d) continue;
+      const big = t.sections.filter(x => x.label === 'peak').length, feel = t.energy < 30 ? 'calm' : t.energy < 55 ? 'medium energy' : 'high energy';
+      d.textContent = `${t.bpm ? t.bpm + ' bpm · ' : ''}${feel}${big ? ` · ${big} big part${big > 1 ? 's' : ''}` : ''} · ${t.sections.map(x => x.label).join(' → ')}`;
+    }
+  }).catch(() => {});
   $$('[data-mplay]', el).forEach(b => { b.onclick = () => { const a = $('#m-audio', el); a.src = api.fileUrl(abs(p.music[+b.dataset.mplay].src)); a.play(); }; });
   $$('[data-mup]', el).forEach(b => { b.onclick = () => { const i = +b.dataset.mup; [p.music[i - 1], p.music[i]] = [p.music[i], p.music[i - 1]]; saveProject('music'); render(); }; });
   $$('[data-mdel]', el).forEach(b => { b.onclick = () => { p.music.splice(+b.dataset.mdel, 1); saveProject('music'); render(); }; });
@@ -445,7 +453,7 @@ VIEWS.review = async el => {
   const stale = p.previewRevision !== p.revision || S.gradeChanged;
   const L = editLength(p);
   const open = p.notes.filter(n => n.resolvedIn == null);
-  const working = busyKind('revise') || busyKind('preview') || busyKind('assemble') || busyKind('broll');
+  const working = busyKind('revise') || busyKind('preview') || busyKind('assemble') || busyKind('broll') || busyKind('score');
   const notes = [...p.notes].sort((a, b) => a.t - b.t);
   el.innerHTML = head('Review & revise', 'Watch it, leave notes at the moments that need work, then let Claude revise.') + `
   <div class="cols"><div>
@@ -455,7 +463,7 @@ VIEWS.review = async el => {
     <div class="scrub" id="r-scrub" title="Click to jump. Each block is one part of the edit.">
       ${(() => { let a = 0; return p.segments.map((s, i) => { const w = segLen(s) / L * 100; const h = `<div class="seg ${i % 2 ? 'b' : ''}" style="left:${a / L * 100}%;width:${w}%"></div>`; a += segLen(s); return h; }).join(''); })()}
       ${notes.map(n => `<div class="mark ${n.resolvedIn != null ? 'done' : ''}" style="left:${Math.min(100, n.t / L * 100)}%${n.end != null ? `;width:${Math.max(0.4, (n.end - n.t) / L * 100)}%` : ''}" data-seek="${n.t}" title="${esc(n.text)}"></div>`).join('')}
-      <div class="sel" id="r-sel" style="display:none"></div><div id="r-blane"></div><div class="head" id="r-head"></div>
+      <div class="sel" id="r-sel" style="display:none"></div><div id="r-blane"></div><div id="r-mlane"></div><div class="head" id="r-head"></div>
     </div>
     <div class="row small muted" style="margin:4px 0 10px"><span id="r-time">0:00.0 / ${fmt(L)}</span><span style="flex:1"></span>
       <span><span class="kbd">N</span> note here <span class="kbd">I</span>/<span class="kbd">O</span> mark start/end <span class="kbd">X</span> cut marked part <span class="kbd">Space</span> play <span class="kbd">J</span>/<span class="kbd">L</span> 5 s</span></div>
@@ -479,6 +487,14 @@ VIEWS.review = async el => {
       <button class="ghost" id="r-bfind" style="width:100%" ${working || stale || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('broll') ? 'Finding b-roll…' : (p.broll || []).length ? 'Find more b-roll' : 'Find b-roll'}</button>
       <p class="small muted" style="margin:6px 0 0" id="r-bnote"></p>
       ${busyKind('broll') ? progressBar('broll') : ''}</div>
+    <div class="card"><h3>Music <span class="pill">${(p.musicPlan || []).length ? `${p.musicPlan.length} cue${p.musicPlan.length === 1 ? '' : 's'}` : 'in order'}</span></h3>
+      <p class="small muted">${(p.musicPlan || []).length ? 'Claude placed your songs to fit each moment. Notes can change it (e.g. "different song here", "let the music swell").' : 'Right now your songs simply play in order under the whole video. Match music lets Claude pick which song, and which part of it, goes where.'}</p>
+      <div class="list" id="r-cues" style="max-height:28vh;overflow:auto"></div>
+      <input id="r-mask" style="width:100%;margin:6px 0" placeholder="Optional: e.g. keep it quiet until the turn, end on the upbeat song">
+      <div class="row"><button class="ghost" id="r-mscore" style="flex:1" ${working || !(p.music || []).length || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('score') ? 'Matching music…' : (p.musicPlan || []).length ? 'Match music again' : 'Match music to the video'}</button>
+        ${(p.musicPlan || []).length ? `<button class="ghost tiny" id="r-mclear" ${working ? 'disabled' : ''}>Songs in order</button>` : ''}</div>
+      <p class="small muted" style="margin:6px 0 0">${!(p.music || []).length ? 'Add songs on the Footage & music page first.' : !S.settings.claude.hasKey ? 'Add your Claude API key in Setup.' : 'The app measures each song (energy, tempo, quiet and big parts), then Claude reads that with your words and frames from the cut.'}</p>
+      ${busyKind('score') ? progressBar('score') : ''}</div>
     ${p.lastRevision ? `<div class="card"><h3>Last revision</h3><p class="small">${esc(p.lastRevision.summary || '')}</p></div>` : ''}
     <div class="card"><div class="row"><span class="small muted" style="flex:1">Version ${p.revision} · ${p.segments.length} parts · ${clock(L)}</span><button class="ghost tiny" id="r-undo" ${(p.history || []).length && !working ? '' : 'disabled'}>Undo last change</button></div>
       ${(p.history || []).length ? `<p class="small muted" style="margin:6px 0 0">Undo goes back to: ${esc(p.history.at(-1).label)}</p>` : ''}</div>
@@ -566,6 +582,20 @@ VIEWS.review = async el => {
     try { const r = await run; adopt(r.project); toast(r.summary || `${r.count} b-roll clips placed`); } catch { await reloadProject(); }
     if (S.stage === 'review') render();
   };
+
+  // music cues
+  const cues = await call('music:cues', S.dir);
+  $('#r-mlane', el).innerHTML = cues.map((c, i) => `<div class="mlane ${i % 2 ? 'b' : ''}" style="left:${c.at / L * 100}%;width:${Math.max(0.4, (c.end - c.at) / L * 100)}%" data-seek="${c.at}" title="${esc(c.name)}: ${esc(c.why || '')}"></div>`).join('');
+  $$('#r-mlane [data-seek]', el).forEach(a => { a.onclick = e => { e.stopPropagation(); seek(a.dataset.seek); }; });
+  $('#r-cues', el).innerHTML = cues.map(c => `<div class="item" style="align-items:flex-start"><a href="#" data-mseek="${c.at}" class="small" style="min-width:52px">${fmt(c.at)}<br>–${fmt(c.end)}</a>
+    <span class="grow" style="white-space:normal"><span class="small">${esc(c.name.replace(/\.[^.]+$/, ''))}</span> <span class="small muted">from ${fmt(c.trackIn)}${c.level !== 100 ? ` · ${Math.round(c.level)}%` : ''}</span><div class="small muted">${esc(c.why || '')}</div></span></div>`).join('');
+  $$('[data-mseek]', el).forEach(a => { a.onclick = e => { e.preventDefault(); seek(a.dataset.mseek); }; });
+  $('#r-mscore', el).onclick = async () => {
+    const run = runJob('music:score', [S.dir, $('#r-mask', el).value.trim()]); setTimeout(() => S.stage === 'review' && render(), 200);
+    try { const r = await run; adopt(r.project); toast(r.summary || 'Music matched'); } catch { await reloadProject(); }
+    if (S.stage === 'review') render();
+  };
+  if ($('#r-mclear', el)) $('#r-mclear', el).onclick = async () => { adopt(await call('music:clear', S.dir)); toast('Songs play in order again. Update the preview to hear it.'); render(); };
 
   $('#r-undo', el).onclick = async () => { await flushSave(); adopt(await call('edit:undo', S.dir)); toast('Undone. Update the preview to see it.'); render(); };
 };

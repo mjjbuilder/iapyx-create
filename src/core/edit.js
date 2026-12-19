@@ -127,14 +127,14 @@ function cutRange(p, t0, t1) {
 function snapshot(p, label) {
   p.history = p.history || [];
   p.history.push({ revision: p.revision, at: new Date().toISOString(), label,
-    segments: p.segments, grade: p.grade, musicMix: p.musicMix, broll: p.broll || [], notes: p.notes.map(n => ({ id: n.id, resolvedIn: n.resolvedIn, reply: n.reply })) });
+    segments: p.segments, grade: p.grade, musicMix: p.musicMix, broll: p.broll || [], musicPlan: p.musicPlan || [], notes: p.notes.map(n => ({ id: n.id, resolvedIn: n.resolvedIn, reply: n.reply })) });
   if (p.history.length > 50) p.history.shift();
 }
 
 function undo(p) {
   const h = (p.history || []).pop();
   if (!h) return p;
-  Object.assign(p, { segments: h.segments, grade: h.grade, musicMix: h.musicMix, broll: h.broll || p.broll || [], revision: h.revision });
+  Object.assign(p, { segments: h.segments, grade: h.grade, musicMix: h.musicMix, broll: h.broll || p.broll || [], musicPlan: h.musicPlan || p.musicPlan || [], revision: h.revision });
   for (const n of p.notes) {
     const was = (h.notes || []).find(x => x.id === n.id);
     if (was) { n.resolvedIn = was.resolvedIn; n.reply = was.reply; } else if (n.resolvedIn > p.revision) { delete n.resolvedIn; delete n.reply; }
@@ -199,4 +199,57 @@ function anchorBroll(p, items, catalog) {
   return out;
 }
 
-module.exports = { brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };
+// ---- music score: which song plays where ----
+// A cue is anchored to the talking head's words at its start and end (clip + second),
+// like b-roll, so it stays with the moment it was scored for when the edit changes.
+function posOf(p, a, { after = true } = {}) {
+  if (!a) return null;
+  let acc = 0;
+  for (const s of p.segments) {
+    if (s.clip === a.clip && a.t >= s.in && a.t <= s.out) return acc + a.t - s.in;
+    acc += segLen(s);
+  }
+  // the exact word was cut: use the next part of the same clip that's still in
+  acc = 0;
+  for (const s of p.segments) {
+    if (after && s.clip === a.clip && s.in >= a.t) return acc;
+    acc += segLen(s);
+  }
+  return null;
+}
+
+function cuePlacements(p, total) {
+  const T = total != null ? total : totalLength(p);
+  const out = [];
+  for (const c of p.musicPlan || []) {
+    const at = c.startAnchor === 'start' ? 0 : posOf(p, c.startAnchor);
+    let end = c.endAnchor === 'end' ? T : posOf(p, c.endAnchor);
+    if (at == null) continue;
+    if (end == null || end > T) end = T;
+    if (end - at < 1) continue;
+    out.push({ ...c, at: round(at), end: round(end) });
+  }
+  return out.sort((x, y) => x.at - y.at);
+}
+
+// Claude's cues [{track (index), at, end, trackIn, level, fadeIn, fadeOut, why}] -> anchored.
+function anchorCues(p, cues, tracks, total) {
+  const T = total != null ? total : totalLength(p);
+  const out = [];
+  for (const c of cues || []) {
+    const tr = tracks[c.track];
+    if (!tr) continue;
+    const at = Math.max(0, +c.at || 0), end = Math.min(T, Math.max(at + 1, +c.end || T));
+    const dur = end - at;
+    const trackIn = Math.max(0, Math.min(+c.trackIn || 0, Math.max(0, (tr.duration || dur) - 1)));
+    out.push({
+      id: 'm' + Math.random().toString(36).slice(2, 8), track: tr.src, name: tr.name,
+      startAnchor: at < 0.05 ? 'start' : anchorAt(p, at), endAnchor: end > T - 0.3 ? 'end' : anchorAt(p, end),
+      trackIn: round(trackIn), level: Math.max(0, Math.min(150, +c.level || 100)),
+      fadeIn: Math.max(0, Math.min(10, +c.fadeIn || 0)), fadeOut: Math.max(0, Math.min(10, +c.fadeOut || 0)), why: String(c.why || '').slice(0, 200)
+    });
+  }
+  return out;
+}
+
+module.exports = { posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };
