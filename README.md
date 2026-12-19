@@ -12,7 +12,7 @@ A free, open-source desktop app for **simple talking-head videos**. Write the ti
 | 4 | **Color** | Looks (Warm, Cool, Punchy, Film, Moody, Bright, Black & white) and sliders for exposure, contrast, saturation, warmth, tint, shadows, highlights and vignette, with a before/after frame. Optional .cube LUT |
 | 5 | **Review & revise** | Watch the preview. Press **N** to leave a note at that moment, **I**/**O** to mark a stretch, **X** to cut it. **Revise from notes** sends the notes to Claude, which changes the cut, color and music, then rebuilds the preview. **Undo** goes back one change at a time |
 | 6 | **Render** | YouTube 1080p, YouTube 4K, or vertical 1080×1920. Optional fundraiser end card with a QR code |
-| 7 | **Archive** | Copies the footage folder to `<archive>\Footage\<shoot>` and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
+| 7 | **Archive** | Copies the footage folder to the archive drive's footage folder (e.g. `E:\0 - Footage\<shoot>`) and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
 
 Your footage is never moved, renamed or deleted. Projects only store paths to it.
 

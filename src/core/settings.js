@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULTS = {
-  footageRoots: process.platform === 'win32' ? ['D:\\Footage', 'E:\\Footage'] : [],
+  footageRoots: process.platform === 'win32' ? ['D:\\0 - Footage', 'E:\\0 - Footage'] : [],
   archiveRoot: process.platform === 'win32' ? 'E:\\' : '',   // archive drive: footage + _Master Backup
   masterRoot: process.platform === 'win32' ? 'D:\\' : '',    // master SSD where projects live
   projectsRoot: '',
@@ -36,6 +36,11 @@ function get() {
   let saved = {};
   try { if (file && fs.existsSync(file)) saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* bad file: fall back to defaults */ }
   cache = deepMerge(DEFAULTS, saved);
+  // The older version's default footage folders (D:\Footage, E:\Footage) don't exist on
+  // Michael's drives; the real ones are "0 - Footage". Swap them if they're missing.
+  if (Array.isArray(saved.footageRoots) && saved.footageRoots.join('|') === 'D:\\Footage|E:\\Footage' && !saved.footageRoots.some(r => fs.existsSync(r))) {
+    cache.footageRoots = DEFAULTS.footageRoots;
+  }
   return cache;
 }
 

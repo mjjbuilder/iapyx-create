@@ -201,12 +201,12 @@ VIEWS.setup = async el => {
     <label class="block" style="max-width:420px">Model<select id="s-model">${models.map(([id, l]) => `<option value="${id}" ${s.claude.model === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
   </div>
   <div class="card"><h3>Drives</h3>
-    <p class="small muted">Where your videos live and where Archive copies them. Archive copies footage to <b>&lt;archive&gt;\\Footage</b> and the project to <b>&lt;archive&gt;\\_Master Backup</b>, keeping the same folder names.</p>
+    <p class="small muted">Where your videos live and where Archive copies them. Archive copies footage to the footage folder on the archive drive (the one listed below that's on it) and the project to <b>&lt;archive&gt;\\_Master Backup</b>, keeping the same folder names.</p>
     <div class="grid2">
       <label class="block">Master drive (projects live here)<input data-s="masterRoot" value="${esc(s.masterRoot)}" placeholder="D:\\"></label>
       <label class="block">Archive drive<input data-s="archiveRoot" value="${esc(s.archiveRoot)}" placeholder="E:\\"></label>
       <label class="block">Footage folders, one per line<textarea data-s="footageRoots" rows="3">${esc((s.footageRoots || []).join('\n'))}</textarea></label>
-      <label class="block">New projects go in<input data-s="projectsRoot" value="${esc(s.projectsRoot)}" placeholder="D:\\Michael Video Creation\\YouTube\\mjjtech\\Videos"></label>
+      <label class="block">New projects go in<input data-s="projectsRoot" value="${esc(s.projectsRoot)}" placeholder="D:\\1 - Michael Video Creation\\YouTube\\mjjtech\\Videos"></label>
     </div></div>
   <p class="small muted">Settings file: ${esc(s.userData)}</p>`;
   $$('[data-ext]', el).forEach(a => { a.onclick = e => { e.preventDefault(); call('shell:external', a.dataset.ext); }; });
@@ -268,7 +268,7 @@ VIEWS.script = async el => {
   <div class="cols"><div><div class="card">${docEditor('script.md', 26)}<div class="row" style="margin-top:8px"><span class="small muted" id="sc-count">${count()}</span></div></div></div>
   <div><div class="card"><h3>Notes from Claude</h3><p class="small muted">An honest read before you film: what to cut, what's unclear, whether the hook works.</p>
     <button id="sc-notes">Get notes</button><div class="ai-out" id="sc-out" style="margin-top:10px;${S.scriptNotes ? '' : 'display:none'}">${esc(S.scriptNotes || '')}</div></div>
-    <div class="card"><h3>Filming</h3><p class="small muted">Film your talking head from this script and put the clips in one folder (for example D:\\Footage\\2026-12-20 For Dad\\Sony A7IV). Then go to Footage &amp; music.</p></div></div></div>
+    <div class="card"><h3>Filming</h3><p class="small muted">Film your talking head from this script and put the clips in one folder (for example D:\\0 - Footage\\2026-12-20 For Dad\\Sony A7IV). Then go to Footage &amp; music.</p></div></div></div>
   ${nextBtn('footage', 'Footage & music')}`;
   bindDocs(el, () => { $('#sc-count', el).textContent = count(); });
   $('#sc-notes', el).onclick = async () => {
