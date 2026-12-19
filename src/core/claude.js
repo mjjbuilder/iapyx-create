@@ -114,7 +114,7 @@ function fakeAsk(schema, withUsage) {
 }
 
 async function test(settings) {
-  const t = await ask(settings, { system: 'Reply with exactly: ok', prompt: 'ping', effort: 'low', model: 'claude-haiku-5-5' });
+  const t = await ask(settings, { system: 'Reply with exactly: ok', prompt: 'ping', effort: 'low' });
   return { ok: true, reply: String(t).trim().slice(0, 40), model: settings.model || DEFAULT_MODEL };
 }
 
