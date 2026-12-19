@@ -1,27 +1,26 @@
-/* Iapyx Create UI. Plain JS, no build step. State lives in S; project files on disk
-   are the source of truth (project.json, *.md), so Claude Code or you can edit them
-   outside the app and hit Reload. */
+/* Iapyx Create UI. Plain JS, no build step. State lives in S; project.json and the
+   .md files on disk are the source of truth. */
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const call = (ch, ...a) => api.invoke(ch, ...a).catch(e => { toast(cleanErr(e), true); throw e; });
 const cleanErr = e => String(e && e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const call = (ch, ...a) => api.invoke(ch, ...a).catch(e => { toast(cleanErr(e), true); throw e; });
 const uid = () => Math.random().toString(36).slice(2, 10);
 const fmt = t => { t = Math.max(0, +t || 0); const m = Math.floor(t / 60), s = (t % 60); return `${m}:${s.toFixed(1).padStart(4, '0')}`; };
-const clock = t => { t = Math.floor(+t || 0); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+const clock = t => { t = Math.round(+t || 0); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const base = p => String(p || '').split(/[\\/]/).pop();
+const sep = () => (api.platform === 'win32' ? '\\' : '/');
 const rel = p => (S.dir && p && p.toLowerCase().startsWith(S.dir.toLowerCase()) ? p.slice(S.dir.length + 1) : p);
-const abs = p => (!p ? p : /^([a-zA-Z]:[\\/]|\/)/.test(p) ? p : S.dir + (api.platform === 'win32' ? '\\' : '/') + p);
+const abs = p => (!p ? p : /^([a-zA-Z]:[\\/]|\/)/.test(p) ? p : S.dir + sep() + p);
+const segLen = s => Math.max(0, s.out - s.in);
+const editLength = p => (p.segments || []).reduce((a, s) => a + segLen(s), 0);
+const gb = n => (n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : (n / 1e6).toFixed(0) + ' MB');
 
-const S = {
-  dir: null, project: null, library: [], docs: {}, settings: null, status: null, profiles: {},
-  stage: 'home', sel: null, preview: null, jobs: {}, assistant: { msgs: [], busy: false }, transcripts: new Set()
-};
+const S = { dir: null, project: null, docs: {}, settings: null, stage: 'home', jobs: {}, busy: {} };
 
 const STAGES = [
-  ['title', 'Title & thumbnail'], ['script', 'Script'], ['music', 'Music'], ['shoot', 'Shot list & footage'],
-  ['voice', 'Voiceover'], ['aifootage', 'AI footage'], ['edit', 'Edit'], ['premiere', 'Premiere & feedback'],
-  ['render', 'Render & publish'], ['wrap', 'Wrap-up']
+  ['title', 'Title & thumbnail'], ['script', 'Script'], ['footage', 'Footage & music'], ['color', 'Color'],
+  ['review', 'Review & revise'], ['render', 'Render'], ['archive', 'Archive']
 ];
 
 function toast(msg, bad) {
@@ -29,75 +28,65 @@ function toast(msg, bad) {
   clearTimeout(toast.t); toast.t = setTimeout(() => { t.style.display = 'none'; }, bad ? 8000 : 3500);
 }
 
-// ---------- saving ----------
+// ---------- saving: only the fields the UI changed ----------
+const dirty = new Set();
 let saveT = null;
-function saveProject(now) {
+function saveProject(...keys) {
+  keys.forEach(k => dirty.add(k));
   clearTimeout(saveT);
-  const go = () => S.dir && call('project:save', S.dir, S.project);
-  if (now) return go(); saveT = setTimeout(go, 400);
+  saveT = setTimeout(flushSave, 350);
+}
+async function flushSave() {
+  clearTimeout(saveT);
+  if (!S.dir || !dirty.size) return;
+  const patch = {}; for (const k of dirty) patch[k] = S.project[k];
+  dirty.clear();
+  await call('project:patch', S.dir, patch);
 }
 const docT = {};
 function saveDoc(name, text) {
   S.docs[name] = text; clearTimeout(docT[name]);
   docT[name] = setTimeout(() => call('project:saveText', S.dir, name, text), 500);
 }
-async function reload() {
-  const r = await call('project:open', S.dir);
-  Object.assign(S, { project: r.project, library: r.library, docs: r.docs });
-  S.transcripts = new Set(await call('project:transcripts', S.dir));
-  render();
+// A job or the main process changed project.json: take its copy, keep unsaved UI edits.
+function adopt(p) {
+  if (!p) return;
+  const keep = {}; for (const k of dirty) keep[k] = S.project[k];
+  S.project = { ...p, ...keep };
 }
 
 // ---------- jobs ----------
 const jobWaiters = {};
 api.onJob(d => {
   const j = S.jobs[d.id] = { ...(S.jobs[d.id] || {}), ...d };
-  if (d.token && jobWaiters[d.id]?.onToken) jobWaiters[d.id].onToken(d.token);
-  if (d.event && jobWaiters[d.id]?.onEvent) jobWaiters[d.id].onEvent(d.event);
-  if (d.log && jobWaiters[d.id]?.onLog) jobWaiters[d.id].onLog(d.log);
-  if (!d.done && jobWaiters[d.id]?.onProgress) jobWaiters[d.id].onProgress(j);
+  const w = jobWaiters[d.id];
+  if (!d.done && w && w.onProgress) w.onProgress(j);
   if (d.done) {
-    const w = jobWaiters[d.id]; delete jobWaiters[d.id]; delete S.jobs[d.id];
+    delete jobWaiters[d.id]; delete S.jobs[d.id];
     if (w) d.error ? w.reject(new Error(d.error)) : w.resolve(d.result);
   }
   renderJobs();
 });
-// Start a job and wait for it. hooks: onToken, onEvent, onProgress, onLog
 async function runJob(ch, args, hooks = {}) {
+  await flushSave();
   const id = await call(ch, ...args);
-  return new Promise((resolve, reject) => { jobWaiters[id] = { resolve, reject, ...hooks }; }).then(r => r, e => { toast(e.message, true); throw e; });
+  return new Promise((resolve, reject) => { jobWaiters[id] = { resolve, reject, ...hooks }; })
+    .catch(e => { if (!/Cancelled/.test(e.message)) toast(e.message, true); throw e; });
 }
 function renderJobs() {
   const list = Object.values(S.jobs).filter(j => !j.done);
   $('#jobs').innerHTML = list.map(j => `${esc(j.stage || j.kind)}${j.pct != null ? ' ' + Math.round(j.pct * 100) + '%' : ''} <a href="#" data-cancel="${j.id}">cancel</a>`).join(' · ');
+  for (const j of list) { const bar = $(`[data-bar="${j.kind}"]`); if (bar) { bar.style.width = Math.round((j.pct || 0) * 100) + '%'; const l = $(`[data-barlabel="${j.kind}"]`); if (l) l.textContent = j.stage || ''; } }
 }
 document.addEventListener('click', e => { const c = e.target.closest('[data-cancel]'); if (c) { e.preventDefault(); api.invoke('job:cancel', c.dataset.cancel); } });
-
-// ---------- AI writing helper ----------
-function contextBlock() {
-  const p = S.project;
-  return `Video project: "${p.name}". Profile: ${p.profile}.
---- brief.md ---
-${(S.docs['brief.md'] || '').slice(0, 4000)}
---- script.md ---
-${(S.docs['script.md'] || '').slice(0, 12000)}`;
-}
-const SYSTEM = `You are the writing partner inside Iapyx Create, a video studio for a YouTube creator. Be direct, warm and specific. Match the creator's voice. Output only what was asked for, in plain Markdown, no preamble.`;
-async function aiWrite(task, out, { context = true } = {}) {
-  const box = typeof out === 'string' ? $(out) : out;
-  if (box) box.textContent = '';
-  const messages = [{ role: 'system', content: SYSTEM + (context ? `\n\nThe creator's project, for reference only (do not repeat or continue it):\n<project>\n${contextBlock()}\n</project>` : '') }, { role: 'user', content: task }];
-  const r = await runJob('ai:write', [S.dir, messages], { onToken: t => { if (box) { box.textContent += t; box.scrollTop = 1e9; } } });
-  const text = (r.text || '').trim();
-  if (box) box.textContent = text;
-  return text;
-}
+const busyKind = kind => Object.values(S.jobs).some(j => j.kind === kind && !j.done);
+const progressBar = kind => `<div class="progress" style="margin-top:10px"><div data-bar="${kind}"></div></div><div class="small muted" data-barlabel="${kind}" style="margin-top:4px"></div>`;
 
 // ---------- layout ----------
 function renderNav() {
   const nav = $('#stages');
   const tab = (k, icon, label) => `<button data-stage="${k}" class="${S.stage === k ? 'on' : ''}"><span class="n">${icon}</span>${label}</button>`;
-  let h = tab('home', '◆', 'Projects') + tab('setup', '⚙', 'AI setup');
+  let h = tab('home', '◆', 'Projects') + tab('setup', '⚙', 'Setup');
   if (S.dir) {
     h += `<div class="sep"></div><div class="small muted" style="padding:4px 10px 6px;font-family:var(--head)">${esc(S.project.name)}</div>`;
     h += STAGES.map(([k, l], i) => tab(k, i + 1, l)).join('');
@@ -107,170 +96,469 @@ function renderNav() {
 $('#stages').addEventListener('click', e => { const b = e.target.closest('[data-stage]'); if (b) go(b.dataset.stage); });
 $('#btn-setup').onclick = () => go('setup');
 $('#btn-projects').onclick = () => go('home');
-$('#btn-assistant').onclick = () => $('#body').classList.toggle('no-assistant');
 
-function go(stage) { S.stage = stage; S.sel = null; $('#main').scrollTop = 0; render(); }
+function go(stage) { flushSave(); S.stage = stage; $('#main').scrollTop = 0; render(); }
 
 function render() {
   renderNav();
   $('#projname').textContent = S.project && S.dir ? S.project.name : '';
   const fn = (S.stage === 'home' || S.stage === 'setup' || S.dir) ? (VIEWS[S.stage] || VIEWS.home) : VIEWS.home;
-  // Each render gets its own container, so a slow (async) view that finishes late
-  // writes into a detached node instead of over the page you're on now.
+  // A slow view that finishes late writes into a detached node, not over the page you're on.
   const n = S.renderN = (S.renderN || 0) + 1;
   const box = document.createElement('div');
   const main = $('#main'); const keep = main.scrollTop;
   main.replaceChildren(box); main.scrollTop = keep;
-  Promise.resolve().then(() => fn(box)).catch(e => { if (n === S.renderN) { console.error(e); toast(e.message, true); } });
-  renderAssistant();
+  Promise.resolve().then(() => fn(box)).catch(e => { if (n === S.renderN) { console.error(e); toast(cleanErr(e), true); } });
+}
+const head = (title, sub) => `<div class="stagehead"><h1>${esc(title)}</h1><p class="muted">${sub}</p></div>`;
+const nextBtn = (stage, label) => `<div class="row" style="justify-content:flex-end;margin-top:6px"><button class="ghost" data-go="${stage}">${label} →</button></div>`;
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); });
+
+// Inputs bound to project fields: data-p="musicMix.volume"
+function bind(el, after) {
+  $$('[data-p]', el).forEach(inp => {
+    const keys = inp.dataset.p.split('.');
+    const v = keys.reduce((o, k) => (o == null ? o : o[k]), S.project);
+    if (inp.type === 'checkbox') inp.checked = !!v; else inp.value = v ?? '';
+    inp.addEventListener(inp.tagName === 'SELECT' || inp.type === 'checkbox' ? 'change' : 'input', () => {
+      let o = S.project; for (const k of keys.slice(0, -1)) o = o[k] = o[k] || {};
+      o[keys.at(-1)] = inp.type === 'checkbox' ? inp.checked : (inp.type === 'number' || inp.type === 'range') ? +inp.value : inp.value;
+      saveProject(keys[0]); if (after) after(inp);
+    });
+  });
+}
+const docEditor = (name, rows = 18) => `<textarea class="doc" data-doc="${name}" rows="${rows}" spellcheck="true">${esc(S.docs[name] || '')}</textarea>`;
+function bindDocs(el, after) { $$('[data-doc]', el).forEach(t => t.addEventListener('input', () => { saveDoc(t.dataset.doc, t.value); if (after) after(); })); }
+
+// Small modal prompt (window.prompt doesn't exist in Electron).
+function ask(title, placeholder = '', value = '') {
+  return new Promise(res => {
+    const d = document.createElement('div');
+    d.className = 'modal';
+    d.innerHTML = `<div class="card" style="width:420px"><h3>${esc(title)}</h3><input style="width:100%" placeholder="${esc(placeholder)}" value="${esc(value)}"><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="ghost" data-x>Cancel</button><button data-ok>OK</button></div></div>`;
+    document.body.appendChild(d);
+    const inp = $('input', d); inp.focus();
+    const done = v => { d.remove(); res(v); };
+    $('[data-x]', d).onclick = () => done(null);
+    $('[data-ok]', d).onclick = () => done(inp.value.trim() || null);
+    inp.onkeydown = e => { if (e.key === 'Enter') done(inp.value.trim() || null); if (e.key === 'Escape') done(null); };
+  });
+}
+function confirmBox(title, body, okLabel = 'OK') {
+  return new Promise(res => {
+    const d = document.createElement('div');
+    d.className = 'modal';
+    d.innerHTML = `<div class="card" style="width:460px"><h3>${esc(title)}</h3><p class="muted">${body}</p><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="ghost" data-x>Cancel</button><button data-ok>${esc(okLabel)}</button></div></div>`;
+    document.body.appendChild(d);
+    $('[data-x]', d).onclick = () => { d.remove(); res(false); };
+    $('[data-ok]', d).onclick = () => { d.remove(); res(true); };
+  });
 }
 
-// ---------- music player (bottom bar): keeps playing while you write ----------
-const P = { list: [], i: 0 };
-function renderPlayer() {
-  const el = $('#player');
-  if (!el.dataset.ready) {
-    el.innerHTML = `<button class="ghost tiny" id="pl-prev">⏮</button><audio id="pl-audio" controls></audio><button class="ghost tiny" id="pl-next">⏭</button>
-      <label><input type="checkbox" id="pl-loop" checked> loop playlist</label><span class="np" id="pl-np">Playlist is empty. Generate music in stage 3.</span>`;
-    el.dataset.ready = 1;
-    $('#pl-audio').addEventListener('ended', () => { if (P.i < P.list.length - 1 || $('#pl-loop').checked) playAt((P.i + 1) % P.list.length); });
-    $('#pl-prev').onclick = () => playAt((P.i - 1 + P.list.length) % P.list.length);
-    $('#pl-next').onclick = () => playAt((P.i + 1) % P.list.length);
-  }
+// ---------- projects ----------
+async function newProject() {
+  const name = await ask('Name this video', 'e.g. For Dad'); if (!name) return;
+  const parent = await call('dialog:folder', 'Where should the project folder go? (your SSD videos folder)', S.settings.projectsRoot || undefined); if (!parent) return;
+  await call('settings:set', { projectsRoot: parent }); S.settings.projectsRoot = parent;
+  const dir = parent.replace(/[\\/]$/, '') + sep() + name.replace(/[<>:"/\\|?*]+/g, '').trim();
+  const r = await call('project:create', dir, name);
+  Object.assign(S, { dir, project: r.project, docs: r.docs, stage: 'title' });
+  render();
 }
-function setPlaylist(tracks) { P.list = tracks; const np = $('#pl-np'); if (np && !$('#pl-audio').src) np.textContent = tracks.length ? `${tracks.length} track${tracks.length > 1 ? 's' : ''} in the playlist. Press ▶ to play.` : 'Playlist is empty. Generate music in stage 3.'; }
-function playAt(i, src) {
-  if (src) { const k = P.list.findIndex(t => abs(t.src) === abs(src)); if (k >= 0) i = k; else { P.list.push({ src }); i = P.list.length - 1; } }
-  const t = P.list[i]; if (!t) return;
-  P.i = i; const a = $('#pl-audio'); a.src = api.fileUrl(abs(t.src)); a.play();
-  $('#pl-np').textContent = `♪ ${t.title || base(t.src)}`;
+async function openProject(dir) {
+  await flushSave();
+  const r = await call('project:open', dir);
+  const same = S.dir === dir && S.stage !== 'home';
+  Object.assign(S, { dir, project: r.project, docs: r.docs, stage: same ? S.stage : 'title' });
+  render();
 }
+async function reloadProject() { const r = await call('project:open', S.dir); adopt(r.project); S.docs = r.docs; }
 
-// Play a file once in the bottom bar without adding it to the playlist (e.g. a reference song).
-function playFile(file) { const a = $('#pl-audio'); a.src = api.fileUrl(file); a.play(); $('#pl-np').textContent = `♪ ${base(file)} (reference)`; }
-
-// ---------- assistant pane ----------
-function renderAssistant() {
-  const el = $('#assistant');
-  const backend = S.settings?.ai?.write?.backend === 'claude-code' ? 'claude' : 'local';
-  const mode = S.assistant.mode || (backend === 'claude' ? 'claude' : 'local');
-  S.assistant.mode = mode;
-  if (!el.dataset.ready) {
-    el.innerHTML = `<div class="ahead"><h3 style="margin:0">Assistant</h3><span class="spacer" style="flex:1"></span>
-      <select id="as-mode"><option value="local">Local model</option><option value="claude">Claude Code (subscription)</option></select></div>
-      <div class="msgs" id="as-msgs"></div>
-      <div class="ain"><textarea id="as-in" rows="3" placeholder="Ask anything about this video. Ctrl+Enter to send."></textarea>
-      <div class="row" style="margin-top:6px"><span class="small muted" id="as-hint"></span><span style="flex:1"></span><button class="ghost tiny" id="as-clear">Clear</button><button id="as-send">Send</button></div></div>`;
-    el.dataset.ready = 1;
-    $('#as-mode').onchange = e => { S.assistant.mode = e.target.value; renderAssistant(); };
-    $('#as-send').onclick = sendAssistant;
-    $('#as-clear').onclick = () => { if (S.assistant.busy) return toast('Wait for the answer, or cancel it in the bar at the bottom first', true); S.assistant.msgs = []; S.assistant.fresh = true; drawMsgs(); };
-    $('#as-in').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendAssistant(); });
-  }
-  $('#as-mode').value = mode;
-  $('#as-hint').textContent = !S.dir ? 'Open a project first.' : mode === 'claude'
-    ? 'Claude Code can read and edit this project (timeline, script). Uses your Claude login.'
-    : `Runs on your PC with ${S.settings?.ai?.write?.model || 'Ollama'}. Sees the brief and script.`;
-  drawMsgs();
-}
-function drawMsgs() {
-  $('#as-msgs').innerHTML = S.assistant.msgs.map((m, i) => `<div class="msg ${m.role === 'user' ? 'me' : m.role === 'tool' ? 'tool' : ''}">${esc(m.content)}${m.role === 'assistant' && m.content && !S.assistant.busy ? `<div class="row" style="margin-top:6px"><button class="ghost tiny" data-ins="${i}">Append to script</button><button class="ghost tiny" data-copy="${i}">Copy</button></div>` : ''}</div>`).join('');
-  $('#as-msgs').scrollTop = 1e9;
-}
-$('#assistant').addEventListener('click', e => {
-  const a = e.target.closest('[data-ins]'), c = e.target.closest('[data-copy]');
-  if (a) { saveDoc('script.md', (S.docs['script.md'] || '') + '\n\n' + S.assistant.msgs[+a.dataset.ins].content); toast('Added to script.md'); if (S.stage === 'script') render(); }
-  if (c) { navigator.clipboard.writeText(S.assistant.msgs[+c.dataset.copy].content); toast('Copied'); }
-});
-async function sendAssistant() {
-  const text = $('#as-in').value.trim(); if (!text || !S.dir || S.assistant.busy) return;
-  $('#as-in').value = ''; S.assistant.busy = true;
-  S.assistant.msgs.push({ role: 'user', content: text });
-  const reply = { role: 'assistant', content: '' }; S.assistant.msgs.push(reply); drawMsgs();
-  try {
-    if (S.assistant.mode === 'claude') {
-      const prompt = `${text}\n\n(Context: you're inside an Iapyx Create project folder. Read CLAUDE.md for how project.json works. Current stage in the app: ${S.stage}.)`;
-      const r = await runJob('claude:ask', [S.dir, prompt], {
-        onEvent: ev => {
-          if (ev.type === 'text') reply.content += (reply.content ? '\n' : '') + ev.text;
-          if (ev.type === 'tool') S.assistant.msgs.splice(S.assistant.msgs.indexOf(reply), 0, { role: 'tool', content: `↳ ${ev.name} ${ev.input?.file_path ? base(ev.input.file_path) : ''}` });
-          drawMsgs();
-        }
-      });
-      if (r.text && !reply.content) reply.content = r.text;
-      await reload(); // Claude may have edited project files
-    } else {
-      const history = S.assistant.msgs.filter(m => m !== reply && m.role !== 'tool').map(m => ({ role: m.role, content: m.content }));
-      const sys = SYSTEM + `\n\nYou are chatting with the creator. Reply to their latest message directly and conversationally. Below is their project for reference only: do not repeat, continue or rewrite it unless they ask.\n\n<project>\n${contextBlock()}\n</project>`;
-      const r = await runJob('ai:write', [S.dir, [{ role: 'system', content: sys }, ...history]], {
-        onToken: t => { if (reply.status) { reply.status = ''; reply.content = ''; } reply.content += t; drawMsgs(); },
-        onProgress: j => { if (j.stage && (!reply.content || reply.status)) { reply.status = j.stage; reply.content = j.stage + (j.pct ? ` ${Math.round(j.pct * 100)}%` : '') + '…'; drawMsgs(); } }
-      });
-      reply.content = r.text || reply.content; reply.status = '';
-    }
-  } catch (e) { reply.content = '⚠ ' + e.message; }
-  S.assistant.busy = false; drawMsgs();
-}
-
-// ---------- views ----------
 const VIEWS = {};
 
 VIEWS.home = async el => {
   const recents = await call('project:recents');
   el.innerHTML = `<div class="home">
-    <div class="hero"><h1>Make the video. <span class="grad-text">Keep the story.</span></h1>
-    <p class="muted">Iapyx Create walks one video from title to upload: music, script, voiceover, footage, AI shots, edit, premiere, render and wrap-up. Your footage stays where it is; nothing is ever deleted.</p>
-    <div class="row"><button id="h-new">+ Create new project</button><button class="ghost" id="h-open">Open project folder</button></div></div>
-    ${!S.settings?.setupDone ? `<div class="card"><h3>First time here?</h3><p class="muted">Set up your local AI models first. It takes a few minutes and picks models for your GPU.</p><button id="h-setup">Open AI setup</button></div>` : ''}
+    <div class="hero"><h1>Say it on camera. <span class="grad-text">We'll put it together.</span></h1>
+    <p class="muted">Write the title and script, film your talking head, drop the footage folder and your music in. Iapyx Create cuts the pauses, adds the music, grades the color, and lets you revise from notes with Claude. Then render and archive. Your footage is never moved or deleted.</p>
+    <div class="row"><button id="h-new">+ New video</button><button class="ghost" id="h-open">Open project folder</button></div></div>
+    ${!S.settings.claude.hasKey ? `<div class="card"><h3>Connect Claude</h3><p class="muted">Add your Claude API key in Setup to use Revise from notes, title ideas and script notes. Everything else works without it.</p><button data-go="setup">Open Setup</button></div>` : ''}
     <div class="card"><h3>Recent projects</h3><div class="list">${recents.length ? recents.map(r => `<div class="item"><span class="grow">${esc(base(r))}<div class="small muted">${esc(r)}</div></span><button class="ghost tiny" data-open="${esc(r)}">Open</button></div>`).join('') : '<p class="muted">None yet.</p>'}</div></div></div>`;
-  $('#h-new').onclick = newProject;
-  $('#h-open').onclick = async () => { const d = await call('dialog:folder', 'Open a project folder'); if (d) openProject(d); };
-  if ($('#h-setup')) $('#h-setup').onclick = () => go('setup');
-  $$('[data-open]').forEach(b => { b.onclick = () => openProject(b.dataset.open); });
+  $('#h-new', el).onclick = newProject;
+  $('#h-open', el).onclick = async () => { const d = await call('dialog:folder', 'Open a project folder'); if (d) openProject(d); };
+  $$('[data-open]', el).forEach(b => { b.onclick = () => openProject(b.dataset.open); });
 };
 
-async function newProject() {
-  const name = await ask('Name this video', 'e.g. For Dad'); if (!name) return;
-  const parent = await call('dialog:folder', 'Where should the project folder go? (e.g. your SSD videos folder)', S.settings.projectsRoot || undefined); if (!parent) return;
-  call('settings:set', { projectsRoot: parent });
-  const dir = parent.replace(/[\\/]$/, '') + (api.platform === 'win32' ? '\\' : '/') + name.replace(/[<>:"/\\|?*]+/g, '').trim();
-  const r = await call('project:create', dir, name);
-  Object.assign(S, { dir, project: r.project, library: r.library, docs: r.docs, stage: 'title' });
-  render(); setPlaylist(S.project.playlist || []);
-}
-async function openProject(dir) {
-  const r = await call('project:open', dir);
-  const same = S.dir === dir && S.stage !== 'home';
-  Object.assign(S, { dir, project: r.project, library: r.library, docs: r.docs, stage: same ? S.stage : 'title' });
-  S.transcripts = new Set(await call('project:transcripts', dir));
-  S.assistant.msgs = [];
-  setPlaylist(S.project.playlist || []);
-  render();
-}
+// ---------- setup ----------
+VIEWS.setup = async el => {
+  const s = S.settings = await call('settings:get');
+  const models = await call('claude:models');
+  el.innerHTML = head('Setup', 'Claude, and where your drives are.') + `
+  <div class="card"><h3>Claude</h3>
+    <p class="small muted">Claude reads your review notes and changes the edit, suggests titles, and gives script notes. It uses your own API key and bills your Anthropic account. Get a key at <a href="#" data-ext="https://console.anthropic.com/settings/keys">console.anthropic.com</a> under API keys.</p>
+    <div class="row"><input id="s-key" type="password" style="flex:1;min-width:320px" placeholder="${s.claude.hasKey ? 'Saved. Paste a new key to replace it.' : 'sk-ant-...'}"><button id="s-savekey">Save key</button><button class="ghost" id="s-test" ${s.claude.hasKey ? '' : 'disabled'}>Test</button></div>
+    <p class="small" id="s-keynote">${s.claude.hasKey ? '<span class="ok">Key saved on this PC.</span>' : '<span class="muted">No key yet.</span>'}</p>
+    <label class="block" style="max-width:420px">Model<select id="s-model">${models.map(([id, l]) => `<option value="${id}" ${s.claude.model === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+  </div>
+  <div class="card"><h3>Drives</h3>
+    <p class="small muted">Where your videos live and where Archive copies them. Archive copies footage to <b>&lt;archive&gt;\\Footage</b> and the project to <b>&lt;archive&gt;\\_Master Backup</b>, keeping the same folder names.</p>
+    <div class="grid2">
+      <label class="block">Master drive (projects live here)<input data-s="masterRoot" value="${esc(s.masterRoot)}" placeholder="D:\\"></label>
+      <label class="block">Archive drive<input data-s="archiveRoot" value="${esc(s.archiveRoot)}" placeholder="E:\\"></label>
+      <label class="block">Footage folders, one per line<textarea data-s="footageRoots" rows="3">${esc((s.footageRoots || []).join('\n'))}</textarea></label>
+      <label class="block">New projects go in<input data-s="projectsRoot" value="${esc(s.projectsRoot)}" placeholder="D:\\Michael Video Creation\\YouTube\\mjjtech\\Videos"></label>
+    </div></div>
+  <p class="small muted">Settings file: ${esc(s.userData)}</p>`;
+  $$('[data-ext]', el).forEach(a => { a.onclick = e => { e.preventDefault(); call('shell:external', a.dataset.ext); }; });
+  $('#s-savekey', el).onclick = async () => {
+    const k = $('#s-key', el).value.trim();
+    if (!/^sk-ant-/.test(k)) return toast('That doesn\'t look like a Claude API key (they start with sk-ant-).', true);
+    await call('settings:set', { claude: { apiKey: k } });
+    toast('Key saved'); render();
+  };
+  $('#s-test', el).onclick = async () => {
+    $('#s-keynote', el).innerHTML = '<span class="muted">Asking Claude…</span>';
+    try { const r = await api.invoke('claude:test'); $('#s-keynote', el).innerHTML = `<span class="ok">Works. ${esc(r.model)} answered.</span>`; }
+    catch (e) { $('#s-keynote', el).innerHTML = `<span class="bad">${esc(cleanErr(e))}</span>`; }
+  };
+  $('#s-model', el).onchange = e => call('settings:set', { claude: { model: e.target.value } });
+  $$('[data-s]', el).forEach(i => i.addEventListener('change', () => {
+    const v = i.dataset.s === 'footageRoots' ? i.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean) : i.value.trim();
+    call('settings:set', { [i.dataset.s]: v }); S.settings[i.dataset.s] = v;
+  }));
+};
 
-// Simple bound inputs: data-p="fundraiser.title" binds to S.project path.
-function bind(el, after) {
-  $$('[data-p]', el).forEach(inp => {
-    const path = inp.dataset.p.split('.');
-    const get = () => path.reduce((o, k) => (o == null ? o : o[k]), S.project);
-    const v = get();
-    if (inp.type === 'checkbox') inp.checked = !!v; else inp.value = v ?? '';
-    inp.addEventListener(inp.tagName === 'SELECT' || inp.type === 'checkbox' ? 'change' : 'input', () => {
-      let o = S.project; for (const k of path.slice(0, -1)) o = o[k] = o[k] || {};
-      o[path.at(-1)] = inp.type === 'checkbox' ? inp.checked : inp.type === 'number' ? +inp.value : inp.value;
-      saveProject(); if (after) after(inp);
-    });
-  });
-}
-function docEditor(name, rows = 18) { return `<textarea class="doc" data-doc="${name}" rows="${rows}" spellcheck="true">${esc(S.docs[name] || '')}</textarea>`; }
-function bindDocs(el) { $$('[data-doc]', el).forEach(t => t.addEventListener('input', () => saveDoc(t.dataset.doc, t.value))); }
+// ---------- 1. title & thumbnail ----------
+VIEWS.title = async el => {
+  const p = S.project;
+  const thumbs = await call('project:assets', S.dir, 'thumbnails');
+  el.innerHTML = head('Title & thumbnail', 'What people click on first.') + `
+  <div class="cols"><div>
+    <div class="card"><label class="block">Working title<input id="t-title" data-p="workingTitle" placeholder="${esc(p.name)}"></label>
+      <div class="row" style="margin-top:10px"><button class="ghost" id="t-ideas">Title ideas from Claude</button><span class="small muted">Reads your script.</span></div>
+      <div class="list" id="t-list" style="margin-top:10px"></div></div>
+    <div class="card"><h3>Notes</h3><p class="small muted">The idea, who it's for, thumbnail ideas. Claude reads this for title ideas.</p>${docEditor('brief.md', 10)}</div>
+  </div><div>
+    ${thumbEditorHtml()}
+    <div class="thumbs">${thumbs.map(t => `<div class="thumb ${abs(p.thumbnail) === t.path ? 'sel' : ''}" data-th="${esc(t.path)}"><img src="${api.fileUrl(t.path)}"><div class="cap">${esc(t.name)}</div></div>`).join('')}</div>
+  </div></div>${nextBtn('script', 'Script')}`;
+  bind(el); bindDocs(el); wireThumbEditor(el);
+  $('#t-ideas', el).onclick = async () => {
+    const b = $('#t-ideas', el); b.disabled = true; b.textContent = 'Thinking…';
+    try {
+      await flushSave();
+      const list = await call('claude:titles', S.dir);
+      $('#t-list', el).innerHTML = list.map(t => `<div class="item"><span class="grow" style="white-space:normal">${esc(t)}</span><button class="ghost tiny" data-use="${esc(t)}">Use</button></div>`).join('');
+      $$('[data-use]', el).forEach(u => { u.onclick = () => { p.workingTitle = u.dataset.use; $('#t-title', el).value = p.workingTitle; saveProject('workingTitle'); }; });
+    } finally { b.disabled = false; b.textContent = 'Title ideas from Claude'; }
+  };
+  $('#t-imp', el).onclick = async () => {
+    const f = await call('dialog:files', 'Thumbnail image', ['image']); if (!f.length) return;
+    const [first] = await call('project:importAssets', S.dir, 'thumbnails', f);
+    p.thumbnail = rel(first); Object.assign(thumbState(), { zoom: 1, x: 0, y: 0 }); saveProject('thumbnail', 'thumbEdit'); render();
+  };
+  $$('[data-th]', el).forEach(t => { t.onclick = () => { p.thumbnail = rel(t.dataset.th); Object.assign(thumbState(), { zoom: 1, x: 0, y: 0 }); saveProject('thumbnail', 'thumbEdit'); render(); }; });
+};
 
-// Tab in an empty box with a suggested example fills in that example.
-document.addEventListener('keydown', ev => {
-  const t = ev.target;
-  if (ev.key !== 'Tab' || ev.shiftKey || !t.matches || !t.matches('[data-suggest]') || t.value) return;
-  ev.preventDefault();
-  t.value = t.placeholder.replace(/^e\.g\.\s*/, '');
-  t.dispatchEvent(new Event('input', { bubbles: true }));
-  t.dispatchEvent(new Event('change', { bubbles: true }));
-});
+// ---------- 2. script ----------
+const words = t => String(t || '').replace(/[#>*_\-[\]]/g, ' ').split(/\s+/).filter(Boolean).length;
+VIEWS.script = async el => {
+  const count = () => { const w = words(S.docs['script.md']); return `${w} words · about ${clock(w / 150 * 60)} on camera`; };
+  el.innerHTML = head('Script', 'Write it here, then film it.') + `
+  <div class="cols"><div><div class="card">${docEditor('script.md', 26)}<div class="row" style="margin-top:8px"><span class="small muted" id="sc-count">${count()}</span></div></div></div>
+  <div><div class="card"><h3>Notes from Claude</h3><p class="small muted">An honest read before you film: what to cut, what's unclear, whether the hook works.</p>
+    <button id="sc-notes">Get notes</button><div class="ai-out" id="sc-out" style="margin-top:10px;${S.scriptNotes ? '' : 'display:none'}">${esc(S.scriptNotes || '')}</div></div>
+    <div class="card"><h3>Filming</h3><p class="small muted">Film your talking head from this script and put the clips in one folder (for example D:\\Footage\\2026-12-20 For Dad\\Sony A7IV). Then go to Footage &amp; music.</p></div></div></div>
+  ${nextBtn('footage', 'Footage & music')}`;
+  bindDocs(el, () => { $('#sc-count', el).textContent = count(); });
+  $('#sc-notes', el).onclick = async () => {
+    const b = $('#sc-notes', el); b.disabled = true; b.textContent = 'Reading…';
+    clearTimeout(docT['script.md']); await call('project:saveText', S.dir, 'script.md', S.docs['script.md'] || '');
+    try { S.scriptNotes = await runJob('claude:scriptNotes', [S.dir]); const o = $('#sc-out', el); o.style.display = ''; o.textContent = S.scriptNotes; }
+    catch { /* toast shown */ } finally { b.disabled = false; b.textContent = 'Get notes'; }
+  };
+};
+
+// ---------- 3. footage & music ----------
+VIEWS.footage = async el => {
+  const p = S.project;
+  const busy = busyKind('assemble') || busyKind('scan');
+  const len = p.clips.reduce((a, c) => a + (c.duration || 0), 0);
+  el.innerHTML = head('Footage & music', 'Point at the folder you filmed into, add your music, and put it together.') + `
+  <div class="grid2"><div>
+    <div class="card"><h3>Footage folder</h3>
+      <div class="row"><span class="grow small" style="flex:1">${p.footageFolder ? esc(p.footageFolder) : '<span class="muted">Not picked yet</span>'}</span>
+        <button class="ghost" id="f-pick">${p.footageFolder ? 'Change' : 'Pick folder'}</button>${p.footageFolder ? '<button class="ghost" id="f-rescan">Rescan</button>' : ''}</div>
+      <p class="small muted">Every video in the folder (and its subfolders) is used, in filename order, which is the order your camera recorded them.</p>
+      <div class="list" style="max-height:340px;overflow:auto">${p.clips.map(c => `<div class="item"><span class="grow">${esc(c.name)}</span><span class="small muted">${clock(c.duration)} · ${c.width}×${c.height}${c.hasAudio ? '' : ' · no sound'}</span></div>`).join('')}</div>
+      ${p.clips.length ? `<p class="small muted">${p.clips.length} clip${p.clips.length > 1 ? 's' : ''}, ${clock(len)} in total.</p>` : ''}</div>
+    <div class="card"><h3>Cutting</h3>
+      <label><input type="checkbox" data-p="cut.removePauses"> Cut out pauses (jump cuts)</label>
+      <div class="grid2" style="margin-top:8px">
+        <label class="block">Cut pauses longer than (seconds)<input type="number" step="0.1" min="0.2" data-p="cut.minPause"></label>
+        <label class="block">Keep around speech (seconds)<input type="number" step="0.05" min="0" data-p="cut.pad"></label>
+        <label class="block">Silence level (dB, lower = only true silence)<input type="number" step="1" max="-10" min="-70" data-p="cut.noiseDb"></label>
+      </div></div>
+  </div><div>
+    <div class="card"><h3>Music</h3><p class="small muted">Your music files, played in order and looped to cover the video. They're copied into the project; your originals aren't touched.</p>
+      <div class="list">${p.music.map((m, i) => `<div class="item"><span class="grow">${esc(m.name)}</span><span class="small muted">${clock(m.duration)}</span>
+        <button class="ghost tiny" data-mplay="${i}">▶</button><button class="ghost tiny" data-mup="${i}" ${i ? '' : 'disabled'}>↑</button><button class="ghost tiny" data-mdel="${i}">Remove</button></div>`).join('')}</div>
+      <audio id="m-audio" controls style="width:100%;margin:6px 0;${p.music.length ? '' : 'display:none'}"></audio>
+      <div class="row"><button class="ghost" id="m-add">Add music files</button></div>
+      <hr>
+      <label class="block"><span>Music level under your voice: <b id="m-vol">${p.musicMix.volume}</b></span><input type="range" min="0" max="60" step="1" data-p="musicMix.volume"></label>
+      <label style="margin-top:8px"><input type="checkbox" data-p="musicMix.duck"> Dip the music while you talk</label>
+      <div class="grid2" style="margin-top:8px"><label class="block">Fade in (s)<input type="number" min="0" step="0.5" data-p="musicMix.fadeIn"></label><label class="block">Fade out (s)<input type="number" min="0" step="0.5" data-p="musicMix.fadeOut"></label></div></div>
+    <div class="card"><h3>Put it together</h3>
+      <p class="small muted">${p.segments.length ? `Done before: ${p.segments.length} parts, ${clock(editLength(p))}. Doing it again starts the edit over from the footage (your notes stay, and Undo on the Review page brings the old edit back).` : 'Cuts the pauses, joins the clips, lays the music under it, and builds a preview you can watch.'}</p>
+      <button id="f-go" ${!p.clips.length || busy ? 'disabled' : ''}>${busyKind('assemble') ? 'Working…' : p.segments.length ? 'Put it together again' : 'Put it together'}</button>
+      ${busyKind('assemble') ? progressBar('assemble') : ''}</div>
+  </div></div>`;
+  bind(el, inp => { if (inp.dataset.p === 'musicMix.volume') $('#m-vol', el).textContent = inp.value; });
+  const pick = async () => {
+    const d = await call('dialog:folder', 'Folder with your footage', p.footageFolder || (S.settings.footageRoots || [])[0]); if (!d) return;
+    adopt(await runJob('footage:set', [S.dir, d])); if (S.stage === 'footage') render();
+  };
+  $('#f-pick', el).onclick = pick;
+  if ($('#f-rescan', el)) $('#f-rescan', el).onclick = async () => { adopt(await runJob('footage:rescan', [S.dir])); if (S.stage === 'footage') render(); };
+  $('#m-add', el).onclick = async () => {
+    const f = await call('dialog:files', 'Music files', ['audio']); if (!f.length) return;
+    await flushSave(); adopt(await call('music:add', S.dir, f)); render();
+  };
+  $$('[data-mplay]', el).forEach(b => { b.onclick = () => { const a = $('#m-audio', el); a.src = api.fileUrl(abs(p.music[+b.dataset.mplay].src)); a.play(); }; });
+  $$('[data-mup]', el).forEach(b => { b.onclick = () => { const i = +b.dataset.mup; [p.music[i - 1], p.music[i]] = [p.music[i], p.music[i - 1]]; saveProject('music'); render(); }; });
+  $$('[data-mdel]', el).forEach(b => { b.onclick = () => { p.music.splice(+b.dataset.mdel, 1); saveProject('music'); render(); }; });
+  $('#f-go', el).onclick = async () => {
+    const run = runJob('footage:rescan', [S.dir]).then(r => { adopt(r); return runJob('edit:assemble', [S.dir]); });
+    setTimeout(() => S.stage === 'footage' && render(), 300);
+    try { const r = await run; adopt(r.project); toast(`Put together: ${clock(r.duration)}. Watch it and leave notes.`); go('review'); }
+    catch { if (S.stage === 'footage') render(); }
+  };
+};
+
+// ---------- 4. color ----------
+VIEWS.color = async el => {
+  const p = S.project;
+  if (!p.clips.length || !p.segments.length) { el.innerHTML = head('Color', '') + `<div class="card"><p class="muted">Put the video together first.</p><button data-go="footage">Footage & music</button></div>`; return; }
+  const { presets, keys } = await call('grade:presets');
+  const LABEL = { exposure: 'Exposure', contrast: 'Contrast', saturation: 'Saturation', warmth: 'Warmth', tint: 'Tint (green ↔ magenta)', shadows: 'Shadows', highlights: 'Highlights', vignette: 'Vignette' };
+  S.colorAt = S.colorAt ?? Math.min(editLength(p) / 3, 10);
+  const g = p.grade = p.grade || {};
+  el.innerHTML = head('Color', 'Pick a look, then fine-tune. The preview and the final render use exactly this.') + `
+  <div class="cols"><div>
+    <div class="card"><div class="grid2"><div><h4>Before</h4><img id="c-before" style="width:100%;border-radius:8px;background:#000;aspect-ratio:16/9;object-fit:contain"></div>
+      <div><h4>After</h4><img id="c-after" style="width:100%;border-radius:8px;background:#000;aspect-ratio:16/9;object-fit:contain"></div></div>
+      <label class="block" style="margin-top:10px"><span>Frame at <b id="c-atl">${clock(S.colorAt)}</b></span><input type="range" id="c-at" min="0" max="${Math.max(0.1, editLength(p) - 0.1).toFixed(1)}" step="0.1" value="${S.colorAt}"></label></div>
+    <div class="row"><button id="c-apply" ${busyKind('preview') ? 'disabled' : ''}>Update the preview with this look</button><span class="small muted">${p.previewRevision === p.revision && !S.gradeChanged ? 'Preview is up to date.' : 'The preview still shows the old look.'}</span></div>
+    ${busyKind('preview') ? progressBar('preview') : ''}
+  </div><div>
+    <div class="card"><h3>Looks</h3><div class="row">${Object.keys(presets).map(n => `<button class="ghost tiny" data-preset="${esc(n)}">${esc(n)}</button>`).join('')}</div></div>
+    <div class="card"><h3>Adjust</h3>${keys.map(k => `<label class="block" style="margin-bottom:6px"><span>${LABEL[k]}: <b data-gv="${k}">${g[k] || 0}</b></span><input type="range" min="${k === 'vignette' ? 0 : -100}" max="100" step="1" data-g="${k}" value="${g[k] || 0}"></label>`).join('')}
+      <div class="row" style="margin-top:8px"><button class="ghost tiny" id="c-reset">Reset</button></div></div>
+    <div class="card"><h3>LUT</h3><p class="small muted">Optional .cube file (for example your camera's log-to-Rec.709 LUT). Applied before the adjustments.</p>
+      <div class="row"><span class="small grow" style="flex:1">${g.lut ? esc(base(g.lut)) : '<span class="muted">None</span>'}</span><button class="ghost tiny" id="c-lut">Pick</button>${g.lut ? '<button class="ghost tiny" id="c-nolut">Clear</button>' : ''}</div></div>
+  </div></div>${nextBtn('review', 'Review & revise')}`;
+  let t = null, n = 0;
+  const still = async which => {
+    const r = await call('grade:still', S.dir, S.colorAt, which === 'before' ? {} : p.grade, which);
+    return api.fileUrl(r.file) + '?t=' + r.t;
+  };
+  const refresh = (both) => {
+    clearTimeout(t);
+    t = setTimeout(async () => {
+      const my = ++n;
+      const [b, a] = await Promise.all([both ? still('before') : null, still('after')]);
+      if (my !== n) return;
+      if (b) $('#c-before', el).src = b;
+      $('#c-after', el).src = a;
+    }, 120);
+  };
+  refresh(true);
+  const changed = () => { S.gradeChanged = true; saveProject('grade'); refresh(false); };
+  $$('[data-g]', el).forEach(r => { r.oninput = () => { g[r.dataset.g] = +r.value; $(`[data-gv="${r.dataset.g}"]`, el).textContent = r.value; changed(); }; });
+  $$('[data-preset]', el).forEach(b => { b.onclick = () => { const lut = g.lut; p.grade = { ...presets[b.dataset.preset], ...(lut ? { lut } : {}) }; S.gradeChanged = true; saveProject('grade'); render(); }; });
+  $('#c-reset', el).onclick = () => { p.grade = g.lut ? { lut: g.lut } : {}; S.gradeChanged = true; saveProject('grade'); render(); };
+  $('#c-at', el).oninput = e => { S.colorAt = +e.target.value; $('#c-atl', el).textContent = clock(S.colorAt); refresh(true); };
+  $('#c-lut', el).onclick = async () => { const f = await call('dialog:files', 'LUT file', ['lut']); if (f.length) { g.lut = f[0]; changed(); render(); } };
+  if ($('#c-nolut', el)) $('#c-nolut', el).onclick = () => { delete g.lut; changed(); render(); };
+  $('#c-apply', el).onclick = async () => {
+    const run = runJob('preview:build', [S.dir]); setTimeout(() => S.stage === 'color' && render(), 200);
+    try { const r = await run; adopt(r.project); S.gradeChanged = false; toast('Preview updated'); } catch { /* toast shown */ }
+    if (S.stage === 'color') render();
+  };
+};
+
+// ---------- 5. review & revise ----------
+VIEWS.review = async el => {
+  const p = S.project;
+  if (!p.segments.length) { el.innerHTML = head('Review & revise', '') + `<div class="card"><p class="muted">Put the video together first.</p><button data-go="footage">Footage & music</button></div>`; return; }
+  const hasPreview = await call('file:exists', S.dir + sep() + '.iapyx' + sep() + 'preview.mp4');
+  const stale = p.previewRevision !== p.revision || S.gradeChanged;
+  const L = editLength(p);
+  const open = p.notes.filter(n => n.resolvedIn == null);
+  const working = busyKind('revise') || busyKind('preview') || busyKind('assemble');
+  const notes = [...p.notes].sort((a, b) => a.t - b.t);
+  el.innerHTML = head('Review & revise', 'Watch it, leave notes at the moments that need work, then let Claude revise.') + `
+  <div class="cols"><div>
+    ${stale ? `<div class="card" style="border-color:#4a3f2a"><div class="row"><span class="warn" style="flex:1">The preview is older than the edit${S.gradeChanged ? ' (the look changed)' : ''}. Notes need the current preview so their times line up.</span><button id="r-build" ${working ? 'disabled' : ''}>Update preview</button></div></div>` : ''}
+    ${hasPreview ? `<video id="r-video" class="player" controls preload="auto" src="${api.fileUrl(S.dir + sep() + '.iapyx' + sep() + 'preview.mp4')}?v=${p.previewBuilt || 0}"></video>`
+      : `<div class="card"><p class="muted">No preview yet.</p><button id="r-build2" ${working ? 'disabled' : ''}>Build preview</button></div>`}
+    <div class="scrub" id="r-scrub" title="Click to jump. Each block is one part of the edit.">
+      ${(() => { let a = 0; return p.segments.map((s, i) => { const w = segLen(s) / L * 100; const h = `<div class="seg ${i % 2 ? 'b' : ''}" style="left:${a / L * 100}%;width:${w}%"></div>`; a += segLen(s); return h; }).join(''); })()}
+      ${notes.map(n => `<div class="mark ${n.resolvedIn != null ? 'done' : ''}" style="left:${Math.min(100, n.t / L * 100)}%${n.end != null ? `;width:${Math.max(0.4, (n.end - n.t) / L * 100)}%` : ''}" data-seek="${n.t}" title="${esc(n.text)}"></div>`).join('')}
+      <div class="sel" id="r-sel" style="display:none"></div><div class="head" id="r-head"></div>
+    </div>
+    <div class="row small muted" style="margin:4px 0 10px"><span id="r-time">0:00.0 / ${fmt(L)}</span><span style="flex:1"></span>
+      <span><span class="kbd">N</span> note here <span class="kbd">I</span>/<span class="kbd">O</span> mark start/end <span class="kbd">X</span> cut marked part <span class="kbd">Space</span> play <span class="kbd">J</span>/<span class="kbd">L</span> 5 s</span></div>
+    <div class="card"><div class="row top"><textarea id="r-note" rows="2" style="flex:1" placeholder="Note at the current time, e.g. cut this sentence, music too loud here, warmer"></textarea>
+      <div style="display:flex;flex-direction:column;gap:6px"><button id="r-add">Add note at <span id="r-at">0:00.0</span></button><button class="ghost tiny" id="r-cut" disabled>Cut marked part</button></div></div>
+      <p class="small muted" id="r-mark" style="margin:6px 0 0">Tip: press I and O to mark a stretch, then your note covers that stretch, or press X to cut it right away.</p></div>
+  </div><div>
+    <div class="card"><h3>Notes <span class="pill">${open.length} open</span></h3>
+      <div class="list" style="max-height:44vh;overflow:auto">${notes.length ? notes.map(n => `<div class="item note ${n.resolvedIn != null ? 'done' : ''}" style="align-items:flex-start">
+        <a href="#" data-seek="${n.t}" class="small" style="min-width:52px">${fmt(n.t)}${n.end != null ? '<br>–' + fmt(n.end) : ''}</a>
+        <span class="grow" style="white-space:normal"><span data-edit="${n.id}">${esc(n.text)}</span>${n.reply ? `<div class="small ${n.resolvedIn != null ? 'ok' : 'warn'}" style="margin-top:3px">${n.resolvedIn != null ? '✓' : '•'} ${esc(n.reply)}</div>` : ''}</span>
+        <span style="display:flex;flex-direction:column;gap:4px">${n.resolvedIn != null ? `<button class="ghost tiny" data-reopen="${n.id}">Reopen</button>` : `<button class="ghost tiny" data-done="${n.id}">Done</button>`}<button class="ghost tiny" data-del="${n.id}">Delete</button></span></div>`).join('') : '<p class="muted small">No notes yet. Play the video and press N where something should change.</p>'}</div>
+      <button id="r-revise" style="width:100%;margin-top:8px" ${!open.length || working || stale || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('revise') ? 'Claude is revising…' : `Revise from ${open.length} note${open.length === 1 ? '' : 's'}`}</button>
+      <p class="small muted" style="margin:6px 0 0">${!S.settings.claude.hasKey ? 'Add your Claude API key in Setup to revise from notes.' : stale ? 'Update the preview first.' : 'Claude changes the cut, the color and the music to match your notes, then rebuilds the preview.'}</p>
+      ${busyKind('revise') || busyKind('preview') ? progressBar(busyKind('revise') ? 'revise' : 'preview') : ''}
+    </div>
+    ${p.lastRevision ? `<div class="card"><h3>Last revision</h3><p class="small">${esc(p.lastRevision.summary || '')}</p></div>` : ''}
+    <div class="card"><div class="row"><span class="small muted" style="flex:1">Version ${p.revision} · ${p.segments.length} parts · ${clock(L)}</span><button class="ghost tiny" id="r-undo" ${(p.history || []).length && !working ? '' : 'disabled'}>Undo last change</button></div>
+      ${(p.history || []).length ? `<p class="small muted" style="margin:6px 0 0">Undo goes back to: ${esc(p.history.at(-1).label)}</p>` : ''}</div>
+  </div></div>${nextBtn('render', 'Render')}`;
+
+  const v = $('#r-video', el);
+  const mark = S.mark = S.mark || {};
+  const showMark = () => {
+    const s = $('#r-sel', el);
+    if (mark.in != null && mark.out != null && mark.out > mark.in) {
+      s.style.display = ''; s.style.left = mark.in / L * 100 + '%'; s.style.width = (mark.out - mark.in) / L * 100 + '%';
+      $('#r-mark', el).innerHTML = `Marked ${fmt(mark.in)} to ${fmt(mark.out)} (${(mark.out - mark.in).toFixed(1)} s). Your next note covers it, or press X to cut it. <a href="#" id="r-unmark">Clear</a>`;
+      $('#r-unmark', el).onclick = e => { e.preventDefault(); S.mark = {}; render(); };
+      $('#r-cut', el).disabled = !!working;
+    } else s.style.display = 'none';
+  };
+  showMark();
+  const now = () => (v ? v.currentTime : 0);
+  const tick = () => { $('#r-time', el).textContent = `${fmt(now())} / ${fmt(L)}`; $('#r-at', el).textContent = fmt(now()); $('#r-head', el).style.left = Math.min(100, now() / L * 100) + '%'; };
+  if (v) { v.ontimeupdate = tick; v.onseeked = tick; if (S.reviewT) v.currentTime = S.reviewT; v.onpause = () => { S.reviewT = v.currentTime; }; }
+  const seek = t => { if (v) { v.currentTime = Math.max(0, Math.min(L, +t)); tick(); } };
+  $$('[data-seek]', el).forEach(a => { a.onclick = e => { e.preventDefault(); e.stopPropagation(); seek(a.dataset.seek); }; });
+  $('#r-scrub', el).onclick = e => { const r = e.currentTarget.getBoundingClientRect(); seek((e.clientX - r.left) / r.width * L); };
+
+  const addNote = () => {
+    const text = $('#r-note', el).value.trim(); if (!text) return $('#r-note', el).focus();
+    const n = { id: uid(), t: +now().toFixed(2), text, at: new Date().toISOString(), revision: p.revision };
+    if (mark.in != null && mark.out > mark.in) { n.t = +mark.in.toFixed(2); n.end = +mark.out.toFixed(2); S.mark = {}; }
+    p.notes.push(n); saveProject('notes'); S.reviewT = now(); render();
+  };
+  $('#r-add', el).onclick = addNote;
+  $('#r-note', el).onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); addNote(); } if (e.key === 'Escape') e.target.blur(); };
+  $('#r-note', el).onfocus = () => { if (v && !v.paused) v.pause(); };
+  const cutMarked = async () => {
+    if (!(mark.out > mark.in)) return;
+    await flushSave();
+    adopt(await call('edit:cut', S.dir, mark.in, mark.out)); S.mark = {}; S.reviewT = mark.in;
+    toast('Cut. Update the preview to see it.'); render();
+  };
+  $('#r-cut', el).onclick = cutMarked;
+  // keyboard: only when not typing
+  if (S.reviewKeys) document.removeEventListener('keydown', S.reviewKeys);
+  S.reviewKeys = e => {
+    if (S.stage !== 'review' || e.target.matches('input,textarea,select') || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 'n') { e.preventDefault(); $('#r-note', el).focus(); }
+    else if (k === ' ' && v) { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+    else if (k === 'j') seek(now() - 5); else if (k === 'l') seek(now() + 5);
+    else if (k === 'i') { mark.in = now(); if (mark.out != null && mark.out <= mark.in) delete mark.out; showMark(); toast(`Start marked at ${fmt(mark.in)}`); }
+    else if (k === 'o') { mark.out = now(); if (mark.in == null || mark.in >= mark.out) mark.in = Math.max(0, mark.out - 2); showMark(); }
+    else if (k === 'x') cutMarked();
+  };
+  document.addEventListener('keydown', S.reviewKeys);
+
+  $$('[data-del]', el).forEach(b => { b.onclick = () => { p.notes = p.notes.filter(n => n.id !== b.dataset.del); saveProject('notes'); render(); }; });
+  $$('[data-done]', el).forEach(b => { b.onclick = () => { const n = p.notes.find(x => x.id === b.dataset.done); n.resolvedIn = p.revision; saveProject('notes'); render(); }; });
+  $$('[data-reopen]', el).forEach(b => { b.onclick = () => { const n = p.notes.find(x => x.id === b.dataset.reopen); delete n.resolvedIn; saveProject('notes'); render(); }; });
+  $$('[data-edit]', el).forEach(s => { s.ondblclick = async () => { const n = p.notes.find(x => x.id === s.dataset.edit); const t = await ask('Edit note', '', n.text); if (t) { n.text = t; saveProject('notes'); render(); } }; s.title = 'Double-click to edit'; });
+
+  const rebuild = async () => {
+    const run = runJob('preview:build', [S.dir]); setTimeout(() => S.stage === 'review' && render(), 200);
+    try { const r = await run; adopt(r.project); S.gradeChanged = false; } catch { /* toast shown */ }
+    if (S.stage === 'review') render();
+  };
+  if ($('#r-build', el)) $('#r-build', el).onclick = rebuild;
+  if ($('#r-build2', el)) $('#r-build2', el).onclick = rebuild;
+  $('#r-revise', el).onclick = async () => {
+    const run = runJob('edit:revise', [S.dir]); setTimeout(() => S.stage === 'review' && render(), 200);
+    try { const r = await run; adopt(r.project); toast(r.summary || 'Revised'); } catch { await reloadProject(); }
+    if (S.stage === 'review') render();
+  };
+  $('#r-undo', el).onclick = async () => { await flushSave(); adopt(await call('edit:undo', S.dir)); toast('Undone. Update the preview to see it.'); render(); };
+};
+
+// ---------- 6. render ----------
+VIEWS.render = async el => {
+  const p = S.project;
+  const [profiles, exportsList] = await Promise.all([call('render:profiles'), call('render:exports', S.dir)]);
+  const f = p.fundraiser;
+  const card = f.enabled && f.url ? Math.max(3, +f.duration || 8) : 0;
+  el.innerHTML = head('Render', 'The full-quality video, with the same cut, color and music as the preview.') + `
+  <div class="cols"><div>
+    <div class="card"><label class="block" style="max-width:420px">Format<select data-p="render.profile">${profiles.map(n => `<option>${esc(n)}</option>`).join('')}</select></label>
+      <p class="small muted">Length ${clock(editLength(p) + card)}${card ? ' including the end card' : ''}. Saved to the project's exports folder. Vertical crops the center of the frame.</p>
+      <button id="rd-go" ${!p.segments.length || busyKind('render') ? 'disabled' : ''}>${busyKind('render') ? 'Rendering…' : 'Render final video'}</button>
+      ${busyKind('render') ? progressBar('render') : ''}</div>
+    <div class="card"><h3>Exports</h3><div class="list">${exportsList.length ? exportsList.map(x => `<div class="item"><span class="grow">${esc(x.name)}<div class="small muted">${new Date(x.mtime).toLocaleString()}</div></span><button class="ghost tiny" data-play="${esc(x.path)}">Play</button><button class="ghost tiny" data-show="${esc(x.path)}">Show in folder</button></div>`).join('') : '<p class="muted small">Nothing rendered yet.</p>'}</div></div>
+  </div><div>
+    <div class="card"><h3>Fundraiser end card</h3>
+      <label><input type="checkbox" data-p="fundraiser.enabled"> Add an end card with a link and QR code</label>
+      <label class="block" style="margin-top:8px">Title<input data-p="fundraiser.title"></label>
+      <label class="block">Link<input data-p="fundraiser.url" placeholder="https://..."></label>
+      <label class="block">Line under the title<input data-p="fundraiser.note"></label>
+      <div class="grid2"><label class="block">Seconds<input type="number" min="3" max="30" data-p="fundraiser.duration"></label><label style="margin-top:18px"><input type="checkbox" data-p="fundraiser.showQr"> QR code</label></div>
+      <p class="small muted">Shows in the preview too, so you can check it on the Review page.</p></div>
+  </div></div>${nextBtn('archive', 'Archive')}`;
+  bind(el, inp => { if (inp.dataset.p.startsWith('fundraiser') || inp.dataset.p === 'render.profile') { /* preview needs a rebuild */ S.gradeChanged = true; } });
+  $$('[data-show]', el).forEach(b => { b.onclick = () => call('shell:show', b.dataset.show); });
+  $$('[data-play]', el).forEach(b => { b.onclick = () => call('shell:open', b.dataset.play); });
+  $('#rd-go', el).onclick = async () => {
+    const run = runJob('render:start', [S.dir]); setTimeout(() => S.stage === 'render' && render(), 200);
+    try { const r = await run; toast(`Rendered ${base(r.file)}`); call('shell:show', r.file); } catch { /* toast shown */ }
+    if (S.stage === 'render') render();
+  };
+};
+
+// ---------- 7. archive ----------
+VIEWS.archive = async el => {
+  const p = S.project;
+  let plan = null, err = null;
+  try { plan = await api.invoke('archive:plan', S.dir); } catch (e) { err = cleanErr(e); }
+  const cache = await call('archive:cacheSize', S.dir);
+  const a = p.archived;
+  el.innerHTML = head('Archive', 'When the video is out, put everything on the archive drive. Copies only, each one checked. Nothing is deleted.') + `
+  ${a ? `<div class="card" style="border-color:#2c4a3c"><h3 class="ok">Archived ${new Date(a.at).toLocaleString()}</h3><p class="small">${a.copied} files copied and checked, ${a.already} already there${a.conflicts.length ? `, <span class="warn">${a.conflicts.length} left alone because a different file was already there (see archive-log.txt)</span>` : ''}${a.failed.length ? `, <span class="bad">${a.failed.length} failed the check</span>` : ''}.</p></div>` : ''}
+  ${err ? `<div class="card"><p class="bad">${esc(err)}</p><button class="ghost" data-go="setup">Setup</button></div>` : `
+  <div class="card"><h3>What happens</h3>
+    <table class="setup"><tr><th>What</th><th>Goes to</th></tr>
+      <tr><td>Footage<div class="small muted">${esc(plan.footageFolder || 'no footage folder')}</div></td><td>${plan.footageOnArchive ? 'Already on the archive drive, nothing to copy' : esc(plan.footageDest || '—')}</td></tr>
+      <tr><td>Project<div class="small muted">script, music, thumbnails, exports, notes</div></td><td>${esc(plan.projectDest)}</td></tr></table>
+    <p class="small" style="margin-top:10px">${plan.toCopy} files to copy (${gb(plan.bytes)}), ${plan.already} already there.${plan.conflicts.length ? ` <span class="warn">${plan.conflicts.length} names already hold a different file and will be left alone.</span>` : ''}</p>
+    <button id="a-go" ${busyKind('archive') ? 'disabled' : ''}>${busyKind('archive') ? 'Archiving…' : plan.toCopy ? 'Archive now' : 'Check again and update the log'}</button>
+    ${busyKind('archive') ? progressBar('archive') : ''}</div>`}
+  <div class="card"><h3>Free up space</h3><p class="small muted">The preview and render cache (${gb(cache)}) is rebuilt from the footage whenever it's needed. Deleting it doesn't touch footage, music, exports or notes.</p>
+    <button class="ghost" id="a-clear" ${cache ? '' : 'disabled'}>Delete the cache</button></div>`;
+  if ($('#a-go', el)) $('#a-go', el).onclick = async () => {
+    const run = runJob('archive:run', [S.dir]); setTimeout(() => S.stage === 'archive' && render(), 200);
+    try { await run; await reloadProject(); toast('Archived and checked'); } catch { /* toast shown */ }
+    if (S.stage === 'archive') render();
+  };
+  $('#a-clear', el).onclick = async () => {
+    if (!await confirmBox('Delete the cache?', `This frees ${gb(cache)}. The preview gets rebuilt next time you review.`, 'Delete cache')) return;
+    await call('archive:clearCache', S.dir); toast('Cache deleted'); render();
+  };
+};
+
+// ---------- start ----------
+(async () => { S.settings = await call('settings:get'); render(); })();
+window.addEventListener('beforeunload', () => { flushSave(); });

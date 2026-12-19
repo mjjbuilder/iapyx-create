@@ -1,19 +1,19 @@
-// Electron main process: window, IPC, and long-running jobs (scan, transcribe,
-// generate, render). All file work happens here; the UI only asks.
+// Electron main process: window, IPC, and long-running jobs (scan, put together,
+// preview, revise, render, archive). All file work happens here; the UI only asks.
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
 const settings = require('../core/settings');
 const project = require('../core/project');
 const media = require('../core/media');
-const ai = require('../core/ai');
+const edit = require('../core/edit');
+const grade = require('../core/grade');
 const claude = require('../core/claude');
-const runtime = require('../core/runtime');
-const { render, PROFILES, chapters, timelineDuration } = require('../core/render');
+const archive = require('../core/archive');
+const { Builder, PROFILES, gradeStill, endCardLength } = require('../core/build');
 
 let win;
-const jobs = new Map(); // id -> { cancel }
+const jobs = new Map(); // id -> { cancelled, cancel }
 
 function createWindow() {
   win = new BrowserWindow({
@@ -32,35 +32,33 @@ if (process.env.IAPYX_USERDATA) app.setPath('userData', process.env.IAPYX_USERDA
 app.whenReady().then(() => {
   settings.init(app.getPath('userData'));
   createWindow();
-  if (!process.env.IAPYX_SCREENSHOT) setTimeout(() => ai.warmup().catch(() => {}), 1500);
-  // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_STAGE=edit IAPYX_PROJECT=dir] captures the window and quits.
+  // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_PROJECT=dir IAPYX_STAGE=review] captures the window and quits.
   if (process.env.IAPYX_SCREENSHOT) {
-    win.webContents.on('console-message', (_e, level, msg) => console.log('[renderer]', msg));
+    win.webContents.on('console-message', (_e, _level, msg) => console.log('[renderer]', msg));
     win.webContents.once('did-finish-load', async () => {
-      await new Promise(r => setTimeout(r, 1500));
+      await new Promise(r => setTimeout(r, 1000));
       if (process.env.IAPYX_PROJECT) {
         await win.webContents.executeJavaScript(`openProject(${JSON.stringify(process.env.IAPYX_PROJECT)}).then(() => go(${JSON.stringify(process.env.IAPYX_STAGE || 'title')}))`);
-      }
+      } else if (process.env.IAPYX_STAGE) await win.webContents.executeJavaScript(`go(${JSON.stringify(process.env.IAPYX_STAGE)})`);
       setTimeout(async () => {
         const img = await win.webContents.capturePage();
         fs.writeFileSync(process.env.IAPYX_SCREENSHOT, img.toPNG());
         app.quit();
-      }, +(process.env.IAPYX_WAIT || 3000));
+      }, +(process.env.IAPYX_WAIT || 2500));
     });
   }
 });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => runtime.shutdown());
 
 const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
 const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args));
 
-// Start a background job; progress goes to the 'job' channel.
+// Background job; progress goes to the 'job' channel.
 function job(kind, fn) {
   const id = kind + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const state = { cancelled: false, cancel: null };
   jobs.set(id, state);
-  const progress = p => send('job', { ...p, id, kind }); // p may carry the worker's own id: ours wins
+  const progress = p => send('job', { ...p, id, kind });
   progress({ stage: 'Starting', pct: 0 });
   Promise.resolve()
     .then(() => fn(progress, state))
@@ -71,19 +69,23 @@ function job(kind, fn) {
 }
 handle('job:cancel', id => { const j = jobs.get(id); if (j) { j.cancelled = true; if (j.cancel) j.cancel(); } });
 
-// ---- settings / setup ----
-handle('settings:get', () => ({ ...settings.get(), userData: settings.dir }));
-handle('settings:set', patch => settings.set(patch));
-handle('ai:status', () => ai.status());
-handle('runtime:install', () => job('install', (progress, state) => runtime.install(progress, () => state.cancelled)));
-handle('ai:download', (task, model) => job('download', async (progress, state) => {
-  state.cancel = () => runtime.cancelWorker();
-  await ai.downloadModel(task, model, progress);
-  return { task, model };
-}));
-handle('runtime:legacy', () => runtime.legacyCache());
-handle('runtime:removeLegacy', () => runtime.removeLegacyCache());
-handle('runtime:open', () => shell.openPath(runtime.status().root));
+// One job at a time per project for anything that rewrites project.json, so two
+// buttons pressed quickly can't overwrite each other's changes.
+const locks = new Map();
+function locked(dir, fn) {
+  const prev = locks.get(dir) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  locks.set(dir, next);
+  return next;
+}
+const load = dir => project.open(dir).project;
+const save = (dir, p) => project.save(dir, p);
+
+// ---- settings ----
+handle('settings:get', () => { const s = settings.get(); return { ...s, claude: { ...s.claude, apiKey: '', hasKey: !!s.claude.apiKey }, userData: settings.dir }; });
+handle('settings:set', patch => { settings.set(patch); return true; });
+handle('claude:models', () => claude.MODELS);
+handle('claude:test', () => claude.test(settings.get().claude));
 
 // ---- dialogs / shell ----
 handle('dialog:folder', async (title, defaultPath) => {
@@ -91,146 +93,171 @@ handle('dialog:folder', async (title, defaultPath) => {
   return r.canceled ? null : r.filePaths[0];
 });
 handle('dialog:files', async (title, kinds) => {
-  const ext = { image: ['jpg', 'jpeg', 'png', 'webp', 'bmp'], audio: ['mp3', 'wav', 'm4a', 'flac', 'ogg', 'aac', 'webm'], video: ['mp4', 'mov', 'mkv', 'm4v', 'webm'] };
+  const ext = { image: ['jpg', 'jpeg', 'png', 'webp', 'bmp'], audio: ['mp3', 'wav', 'm4a', 'flac', 'ogg', 'aac', 'aif', 'aiff'], video: ['mp4', 'mov', 'mkv', 'm4v', 'mts'], lut: ['cube'] };
   const r = await dialog.showOpenDialog(win, { title, properties: ['openFile', 'multiSelections'], filters: [{ name: kinds.join(', '), extensions: kinds.flatMap(k => ext[k] || []) }] });
   return r.canceled ? [] : r.filePaths;
 });
 handle('shell:open', p => shell.openPath(p));
 handle('shell:show', p => shell.showItemInFolder(p));
 handle('shell:external', u => /^https?:\/\//.test(u) && shell.openExternal(u));
+handle('file:read', f => fs.readFileSync(f));
+handle('file:exists', f => !!f && fs.existsSync(f));
 
 // ---- projects ----
 const recentsFile = () => path.join(settings.dir, 'recent.json');
 handle('project:recents', () => project.recents(recentsFile()));
-handle('project:create', (dir, name) => { const p = project.create(dir, name); project.recents(recentsFile(), dir); return p; });
-handle('project:open', dir => { const p = project.open(dir); project.recents(recentsFile(), dir); return p; });
-handle('project:save', (dir, p) => project.save(dir, p));
+handle('project:create', (dir, name) => { const r = project.create(dir, name); project.recents(recentsFile(), dir); return r; });
+handle('project:open', dir => { const r = project.open(dir); project.recents(recentsFile(), dir); return r; });
+// The UI sends only the top-level fields it changed, so it never overwrites work a
+// background job (put together, revise) saved in the meantime.
+const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips']);
+handle('project:patch', (dir, patch) => locked(dir, () => {
+  const p = load(dir);
+  for (const [k, v] of Object.entries(patch || {})) if (UI_FIELDS.has(k)) p[k] = v;
+  return save(dir, p);
+}));
 handle('project:saveText', (dir, name, text) => project.saveText(dir, name, text));
-handle('project:saveLibrary', (dir, lib) => project.saveLibrary(dir, lib));
-handle('project:shoots', () => project.listShoots(settings.get().footageRoots));
-handle('project:scan', dir => job('scan', progress => project.scan(dir, p => progress({ stage: `Scanning ${p.i}/${p.n}: ${path.basename(p.file)}`, pct: p.i / p.n }))));
 handle('project:assets', (dir, sub) => {
   const d = path.join(dir, 'assets', sub);
   if (!fs.existsSync(d)) return [];
-  return fs.readdirSync(d).filter(f => !f.startsWith('.')).map(f => {
-    const p = path.join(d, f); const st = fs.statSync(p);
-    return { path: p, name: f, kind: media.kindOf(p), mtime: st.mtimeMs, size: st.size };
-  }).filter(x => x.kind).sort((a, b) => b.mtime - a.mtime);
+  return fs.readdirSync(d).filter(f => !f.startsWith('.')).map(f => ({ path: path.join(d, f), name: f, mtime: fs.statSync(path.join(d, f)).mtimeMs }))
+    .filter(x => /\.(jpe?g|png|webp|bmp)$/i.test(x.name)).sort((a, b) => b.mtime - a.mtime);
 });
 handle('project:importAssets', (dir, sub, files) => {
   const d = path.join(dir, 'assets', sub); fs.mkdirSync(d, { recursive: true });
   return files.map(f => { const dest = require('../core/util').uniq(path.join(d, path.basename(f))); fs.copyFileSync(f, dest); return dest; });
 });
-handle('project:transcripts', dir => {
-  const d = path.join(dir, '.iapyx', 'transcripts');
-  return fs.existsSync(d) ? fs.readdirSync(d).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : [];
-});
-handle('project:transcript', (dir, id) => { try { return JSON.parse(fs.readFileSync(path.join(dir, '.iapyx', 'transcripts', id + '.json'), 'utf8')); } catch { return null; } });
-
-// Voiceover takes recorded in the app (webm/opus from the mic).
-// A hummed or played tune to guide the music model. Saved as WAV next to the other references.
-handle('tune:save', async (dir, bytes) => {
-  const d = path.join(dir, 'assets', 'music-references'); fs.mkdirSync(d, { recursive: true });
-  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-  const tmp = path.join(d, `.tune_${stamp}.webm`);
-  fs.writeFileSync(tmp, Buffer.from(bytes));
-  const out = require('../core/util').uniq(path.join(d, `my_tune_${stamp}.wav`));
-  try { await media.ffmpeg(['-y', '-i', tmp, '-ac', '2', '-ar', '48000', out]); return out; }
-  catch { const keep = out.replace(/\.wav$/, '.webm'); fs.renameSync(tmp, keep); return keep; }
-  finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
-});
-handle('voice:save', (dir, bytes, ext) => {
-  const d = path.join(dir, 'assets', 'voiceover'); fs.mkdirSync(d, { recursive: true });
-  const n = fs.readdirSync(d).filter(f => f.startsWith('take')).length + 1;
-  const f = path.join(d, `take${String(n).padStart(2, '0')}_${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}.${ext || 'webm'}`);
-  fs.writeFileSync(f, Buffer.from(bytes));
-  return f;
-});
-
-// ---- media ----
-handle('media:probe', f => media.probe(f));
-handle('media:speech', (f, duration, opts) => media.speechRanges(f, duration, opts));
-handle('media:proxy', (dir, item) => job('proxy', async progress => {
-  const out = path.join(dir, '.iapyx', 'proxies', item.id + '.mp4');
-  await media.proxy(item.path, out, f => progress({ stage: 'Making preview copy of ' + item.name, pct: f }));
-  return { id: item.id, proxy: out };
-}));
-handle('media:profiles', () => PROFILES);
-
-// ---- AI ----
-handle('ai:transcribe', (dir, items) => job('transcribe', async (progress, state) => {
-  state.cancel = () => runtime.cancelWorker();
-  let n = 0;
-  for (const it of items) {
-    n++;
-    progress({ stage: `Transcribing ${n}/${items.length}: ${it.name}`, pct: (n - 1) / items.length });
-    await ai.transcribe(it.path, path.join(dir, '.iapyx', 'transcripts', it.id + '.json'), p => progress({ stage: `${it.name}: ${p.stage || ''}`, pct: p.pct }));
-  }
-  return { count: items.length };
-}));
-const OUT = { music: 'music', image: 'thumbnails', video: 'generated' };
-handle('ai:generate', (dir, task, params) => job('gen-' + task, async (progress, state) => {
-  if (settings.get().ai[task].backend === 'local' && task !== 'music') state.cancel = () => runtime.cancelWorker();
-  if (settings.get().ai[task].backend === 'local' && task === 'music') state.cancel = () => runtime.stopMusic();
-  const sub = params.sub || OUT[task];
-  const files = await ai.generate(task, params, path.join(dir, 'assets', sub), { onProgress: progress, isCancelled: () => state.cancelled });
-  return { files, task, params };
-}));
-handle('music:fromLink', (dir, url) => job('getsong', async progress =>
-  runtime.fetchSongAudio(url, path.join(dir, 'assets', 'music-references'), media.ffmpegPath(), progress)));
-handle('ai:analyzeMusic', file => job('listen', async (progress, state) => {
-  state.cancel = () => runtime.stopMusic();
-  return ai.analyzeMusic(file, { onProgress: progress, isCancelled: () => state.cancelled });
-}));
-handle('ai:write', (dir, messages) => job('write', async (progress, state) => {
-  const ctrl = new AbortController();
-  state.cancel = () => { ctrl.abort(); if (settings.get().ai.write.backend === 'local') runtime.cancelWorker(); };
-  let text = '';
-  const out = await ai.write(messages, { dir, signal: ctrl.signal, onToken: t => { text += t; progress({ token: t }); }, onProgress: progress });
-  return { text: out || text };
-}));
-handle('claude:ask', (dir, prompt) => job('claude', async (progress, state) => {
-  const { proc, promise } = claude.ask(dir, prompt, { onEvent: e => progress({ event: e }) });
-  state.cancel = () => proc.kill();
-  return { text: await promise };
-}));
-
-// ---- render ----
-handle('render:start', (dir, p, profileName) => job('render', async (progress, state) => {
-  const { renderer, promise } = render(dir, p, { profileName, onProgress: progress, onLog: s => progress({ log: s }) });
-  state.cancel = () => renderer.cancel();
-  return promise;
-}));
-handle('file:read', f => fs.readFileSync(f));
 handle('thumb:save', (dir, bytes, name) => {
   const d = path.join(dir, 'exports'); fs.mkdirSync(d, { recursive: true });
   const f = path.join(d, path.basename(name)); fs.writeFileSync(f, Buffer.from(bytes)); return f;
 });
-handle('render:info', p => ({ duration: timelineDuration(p), chapters: chapters(p) }));
+
+// ---- footage + music ----
+handle('footage:set', (dir, folder) => job('scan', progress => locked(dir, async () => {
+  const p = load(dir);
+  p.footageFolder = folder;
+  await edit.scanFootage(p, progress);
+  return save(dir, p);
+})));
+handle('footage:rescan', dir => job('scan', progress => locked(dir, async () => {
+  const p = load(dir);
+  await edit.scanFootage(p, progress);
+  return save(dir, p);
+})));
+handle('music:add', (dir, files) => locked(dir, async () => { const p = load(dir); await edit.addMusic(dir, p, files); return save(dir, p); }));
+
+// "Put it together": cut pauses, then build the first preview.
+handle('edit:assemble', dir => job('assemble', async (progress, state) => {
+  const p = await locked(dir, async () => {
+    const p = load(dir);
+    if (!p.clips.length) throw new Error('No videos in the footage folder yet.');
+    if (p.segments.length) edit.snapshot(p, 'Before putting it together again');
+    await edit.assemble(p, x => progress({ stage: x.stage, pct: x.pct * 0.15 }));
+    p.revision = (p.revision || 0) + 1;
+    return save(dir, p);
+  });
+  return preview(dir, p, progress, state, 0.15);
+}));
+
+async function preview(dir, p, progress, state, offset = 0) {
+  const b = new Builder(dir, p, { onProgress: x => progress({ stage: x.stage, pct: offset + (x.pct || 0) * (1 - offset) }) });
+  state.cancel = () => b.cancel();
+  const out = path.join(dir, '.iapyx', 'preview.mp4');
+  const r = await b.build('preview', out);
+  return locked(dir, () => {
+    const cur = load(dir);
+    cur.previewRevision = p.revision;
+    cur.previewBuilt = Date.now();
+    save(dir, cur);
+    return { ...r, project: cur };
+  });
+}
+handle('preview:build', dir => job('preview', (progress, state) => preview(dir, load(dir), progress, state)));
+
+handle('grade:still', (dir, at, g, which) => {
+  const p = load(dir);
+  const where = edit.locate(p, at || 0) || { clip: p.clips[0], sourceTime: 1 };
+  const out = path.join(dir, '.iapyx', 'stills', `${which || 'after'}.jpg`);
+  return gradeStill(dir, p, { clip: where.clip && where.clip.id, time: where.sourceTime }, g, out).then(f => ({ file: f, t: Date.now() }));
+});
+handle('grade:presets', () => ({ presets: grade.PRESETS, keys: grade.KEYS }));
+
+// ---- review ----
+handle('edit:cut', (dir, t0, t1) => locked(dir, () => {
+  const p = load(dir);
+  edit.snapshot(p, `Cut ${t0.toFixed(1)}-${t1.toFixed(1)} s`);
+  edit.cutRange(p, t0, t1);
+  p.revision++;
+  return save(dir, p);
+}));
+handle('edit:undo', dir => locked(dir, () => { const p = load(dir); edit.undo(p); return save(dir, p); }));
+
+handle('edit:revise', dir => job('revise', async (progress, state) => {
+  const s = settings.get();
+  const { project: p0, docs } = project.open(dir);
+  const open = p0.notes.filter(n => n.resolvedIn == null);
+  if (!open.length) throw new Error('No open notes to revise from.');
+  if (p0.previewRevision !== p0.revision) throw new Error('The preview is out of date. Build the preview first so the note times match what you watched.');
+  progress({ stage: `Claude is reading ${open.length} note${open.length > 1 ? 's' : ''}…`, pct: 0.05 });
+  const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '');
+  if (state.cancelled) throw new Error('Cancelled');
+  const p = await locked(dir, () => {
+    const p = load(dir);
+    if (p.revision !== p0.revision) throw new Error('The edit changed while Claude was working. Press Revise again.');
+    const e = edit.validateEdit(p, r);
+    edit.snapshot(p, 'Before revising from notes');
+    Object.assign(p, e);
+    p.revision++;
+    for (const a of r.notes || []) {
+      const n = p.notes.find(x => x.id === a.id);
+      if (!n) continue;
+      n.reply = a.reply;
+      if (a.done) n.resolvedIn = p.revision;
+    }
+    p.lastRevision = { at: new Date().toISOString(), summary: r.summary, revision: p.revision };
+    return save(dir, p);
+  });
+  return { summary: r.summary, ...(await preview(dir, p, progress, state, 0.3)) };
+}));
+
+handle('claude:titles', dir => { const { project: p, docs } = project.open(dir); return claude.titles(settings.get().claude, p, docs['script.md'] || '', docs['brief.md'] || ''); });
+handle('claude:scriptNotes', dir => job('notes', async () => { const { project: p, docs } = project.open(dir); return claude.scriptNotes(settings.get().claude, p, docs['script.md'] || ''); }));
+
+// ---- render ----
+handle('render:profiles', () => Object.keys(PROFILES));
+handle('render:start', dir => job('render', async (progress, state) => {
+  const p = load(dir);
+  const b = new Builder(dir, p, { onProgress: progress });
+  state.cancel = () => b.cancel();
+  const name = `${(p.workingTitle || p.name).replace(/[<>:"/\\|?*]+/g, '-').trim()} - ${p.render.profile.split(' (')[0]}.mp4`;
+  return b.build('final', path.join(dir, 'exports', name));
+}));
 handle('render:exports', dir => {
   const d = path.join(dir, 'exports');
-  return fs.existsSync(d) ? fs.readdirSync(d).filter(f => f.endsWith('.mp4')).map(f => ({ path: path.join(d, f), name: f, mtime: fs.statSync(path.join(d, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime) : [];
+  return fs.existsSync(d) ? fs.readdirSync(d).filter(f => /\.mp4$/i.test(f) && !/\.part\.mp4$/i.test(f)).map(f => ({ path: path.join(d, f), name: f, mtime: fs.statSync(path.join(d, f)).mtimeMs })).sort((a, b) => b.mtime - a.mtime) : [];
 });
+handle('render:info', dir => { const p = load(dir); return { duration: edit.totalLength(p) + endCardLength(p) }; });
 
-// ---- wrap-up: copy (never delete) ----
-handle('wrap:copy', (src, dest) => job('copy', async progress => {
-  const files = [];
-  const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name === '.iapyx') continue; const p = path.join(d, e.name); e.isDirectory() ? walk(p) : files.push(p); } };
-  walk(src);
-  let copied = 0, skipped = 0, i = 0;
-  for (const f of files) {
-    const to = path.join(dest, path.relative(src, f));
-    progress({ stage: `Copying ${++i}/${files.length}: ${path.basename(f)}`, pct: i / files.length });
-    const a = fs.statSync(f);
-    if (fs.existsSync(to)) { const b = fs.statSync(to); if (b.size === a.size && b.mtimeMs >= a.mtimeMs) { skipped++; continue; } }
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.copyFileSync(f, to);
-    fs.utimesSync(to, a.atime, a.mtime);
-    copied++;
-  }
-  const log = path.join(src, 'wrapup-log.txt');
-  fs.appendFileSync(log, `${new Date().toISOString()}  copied ${copied}, unchanged ${skipped} -> ${dest}\n`);
-  return { copied, skipped, dest };
+// ---- archive ----
+handle('archive:plan', dir => { const r = archive.plan(dir, load(dir), settings.get()); delete r.jobs; return r; });
+handle('archive:run', dir => job('archive', async (progress, state) => {
+  const p = load(dir);
+  const r = await archive.run(dir, p, settings.get(), { onProgress: progress, isCancelled: () => state.cancelled });
+  await locked(dir, () => {
+    const cur = load(dir);
+    cur.archived = r;
+    save(dir, cur);
+    fs.copyFileSync(path.join(dir, 'project.json'), path.join(r.projectDest, 'project.json'));
+  });
+  return r;
 }));
-handle('wrap:clearScratch', dir => { fs.rmSync(path.join(dir, '.iapyx', 'work'), { recursive: true, force: true }); return true; });
-handle('wrap:logShoots', (dir, text) => { fs.writeFileSync(path.join(dir, 'shoots.txt'), text); return path.join(dir, 'shoots.txt'); });
+handle('archive:cacheSize', dir => {
+  let n = 0;
+  const walk = d => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const q = path.join(d, e.name); e.isDirectory() ? walk(q) : (n += fs.statSync(q).size); } } catch { /* none */ } };
+  walk(path.join(dir, '.iapyx'));
+  return n;
+});
+// Only the rebuildable cache, only when asked from the Archive page.
+handle('archive:clearCache', dir => { fs.rmSync(path.join(dir, '.iapyx'), { recursive: true, force: true }); fs.mkdirSync(path.join(dir, '.iapyx')); return true; });
+
+handle('media:probe', f => media.probe(f));

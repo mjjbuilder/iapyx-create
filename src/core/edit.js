@@ -1,0 +1,165 @@
+// The edit: footage folder -> clips -> segments, and every change made to it.
+//
+//   clips     videos found in the footage folder, in filename order (cameras name
+//             files in shooting order). Paths only; footage is never touched.
+//   segments  [{clip, in, out}] played in order. Built automatically ("put it together")
+//             with long pauses cut out, then changed by review notes.
+//   history   a snapshot before every change, so any revision can be undone.
+const fs = require('fs');
+const path = require('path');
+const media = require('./media');
+const grade = require('./grade');
+
+const round = v => Math.round(v * 1000) / 1000;
+const segLen = s => Math.max(0, s.out - s.in);
+const totalLength = p => (p.segments || []).reduce((a, s) => a + segLen(s), 0);
+const newId = () => 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+// Output frame rate from the first clip (keeps 23.976 / 29.97 exact).
+function fpsOf(clips) {
+  const f = ((clips || []).find(c => c.fps) || {}).fps || 30;
+  const known = [[23.976, '24000/1001'], [24, '24'], [25, '25'], [29.97, '30000/1001'], [30, '30'], [50, '50'], [59.94, '60000/1001'], [60, '60']];
+  let best = known[4];
+  for (const k of known) if (Math.abs(k[0] - f) < Math.abs(best[0] - f)) best = k;
+  return best[1];
+}
+
+// Find the videos in the footage folder. Clips already known keep their id (notes and
+// segments point at it); clips whose file is gone are dropped.
+async function scanFootage(p, onProgress = () => {}) {
+  if (!p.footageFolder || !fs.existsSync(p.footageFolder)) throw new Error('Pick the folder with your footage first.');
+  const files = media.walk(p.footageFolder).filter(f => media.kindOf(f) === 'video')
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+  const old = new Map((p.clips || []).map(c => [c.src.toLowerCase(), c]));
+  const clips = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const size = fs.statSync(f).size;
+    const known = old.get(f.toLowerCase());
+    if (known && known.size === size) { clips.push(known); continue; }
+    onProgress({ stage: `Reading ${path.basename(f)}`, pct: i / files.length });
+    const info = await media.probe(f);
+    if (!info.width) continue;
+    clips.push({ id: known ? known.id : newId(), src: f, name: path.relative(p.footageFolder, f), size,
+      duration: info.duration, width: info.width, height: info.height, fps: info.fps, hasAudio: info.hasAudio, created: info.created });
+  }
+  p.clips = clips;
+  return p;
+}
+
+// Copy music into <project>/assets/music so the project carries its own songs.
+async function addMusic(dir, p, files) {
+  const mdir = path.join(dir, 'assets', 'music');
+  fs.mkdirSync(mdir, { recursive: true });
+  for (const f of files) {
+    let dest = path.join(mdir, path.basename(f));
+    if (path.resolve(f).toLowerCase() !== path.resolve(dest).toLowerCase()) {
+      if (fs.existsSync(dest) && fs.statSync(dest).size !== fs.statSync(f).size) {
+        const { name, ext } = path.parse(dest);
+        for (let i = 2; fs.existsSync(dest); i++) dest = path.join(mdir, `${name} (${i})${ext}`);
+      }
+      if (!fs.existsSync(dest)) fs.copyFileSync(f, dest);
+    }
+    const rel = path.relative(dir, dest);
+    if ((p.music || []).some(m => m.src === rel)) continue;
+    const info = await media.probe(dest);
+    p.music.push({ src: rel, name: path.basename(dest), duration: info.duration });
+  }
+  return p;
+}
+
+// Clips -> segments. With removePauses each clip is split into its speaking parts:
+// silences longer than minPause are cut, keeping `pad` seconds around speech.
+async function assemble(p, onProgress = () => {}) {
+  const segs = [];
+  const c = p.cut;
+  for (let i = 0; i < p.clips.length; i++) {
+    const clip = p.clips[i];
+    onProgress({ stage: `Finding pauses in ${path.basename(clip.src)}`, pct: i / p.clips.length });
+    let ranges = [{ start: 0, end: clip.duration }];
+    if (c.removePauses && clip.hasAudio) {
+      const speech = await media.speechRanges(clip.src, clip.duration, { noiseDb: c.noiseDb, minSilence: c.minPause });
+      ranges = [];
+      for (const r of speech) {
+        const s = Math.max(0, r.start - c.pad), e = Math.min(clip.duration, r.end + c.pad);
+        const last = ranges[ranges.length - 1];
+        if (last && s - last.end < 0.25) last.end = e; else ranges.push({ start: s, end: e });
+      }
+      ranges = ranges.filter(r => r.end - r.start >= 0.4);
+      if (!ranges.length) ranges = [{ start: 0, end: clip.duration }];
+    }
+    for (const r of ranges) segs.push({ clip: clip.id, in: round(r.start), out: round(r.end) });
+  }
+  p.segments = segs;
+  return p;
+}
+
+// Preview time -> where it is in the edit and in the source clip.
+function locate(p, t) {
+  let acc = 0;
+  for (let i = 0; i < p.segments.length; i++) {
+    const s = p.segments[i], L = segLen(s);
+    if (t < acc + L || i === p.segments.length - 1) {
+      const clip = p.clips.find(c => c.id === s.clip);
+      return { index: i, segment: s, clip, start: acc, sourceTime: round(s.in + Math.min(L, Math.max(0, t - acc))) };
+    }
+    acc += L;
+  }
+  return null;
+}
+
+// Remove the preview range [t0, t1] from the edit, splitting segments as needed.
+function cutRange(p, t0, t1) {
+  if (t1 < t0) [t0, t1] = [t1, t0];
+  const out = [];
+  let acc = 0;
+  for (const s of p.segments) {
+    const L = segLen(s), a = acc, b = acc + L;
+    acc = b;
+    if (t1 <= a || t0 >= b) { out.push(s); continue; }
+    if (t0 > a) out.push({ ...s, out: round(s.in + (t0 - a)) });
+    if (t1 < b) out.push({ ...s, in: round(s.in + (t1 - a)) });
+  }
+  p.segments = out.filter(s => segLen(s) >= 0.05);
+  return p;
+}
+
+function snapshot(p, label) {
+  p.history = p.history || [];
+  p.history.push({ revision: p.revision, at: new Date().toISOString(), label,
+    segments: p.segments, grade: p.grade, musicMix: p.musicMix, notes: p.notes.map(n => ({ id: n.id, resolvedIn: n.resolvedIn, reply: n.reply })) });
+  if (p.history.length > 50) p.history.shift();
+}
+
+function undo(p) {
+  const h = (p.history || []).pop();
+  if (!h) return p;
+  Object.assign(p, { segments: h.segments, grade: h.grade, musicMix: h.musicMix, revision: h.revision });
+  for (const n of p.notes) {
+    const was = (h.notes || []).find(x => x.id === n.id);
+    if (was) { n.resolvedIn = was.resolvedIn; n.reply = was.reply; } else if (n.resolvedIn > p.revision) { delete n.resolvedIn; delete n.reply; }
+  }
+  return p;
+}
+
+// Check an edit that came back from Claude before accepting it.
+function validateEdit(p, e) {
+  if (!e || !Array.isArray(e.segments)) throw new Error('The revision has no segments.');
+  const segs = e.segments.map((s, i) => {
+    const clip = p.clips.find(c => c.id === s.clip);
+    if (!clip) throw new Error(`Part ${i + 1} of the revision uses a clip that doesn't exist.`);
+    const a = Math.max(0, +s.in), b = Math.min(clip.duration, +s.out);
+    if (!(b > a)) throw new Error(`Part ${i + 1} of the revision ends before it starts.`);
+    return { clip: s.clip, in: round(a), out: round(b) };
+  });
+  if (!segs.length) throw new Error('The revision would leave the video empty.');
+  const mm = { ...p.musicMix, ...(e.musicMix || {}) };
+  mm.volume = Math.max(0, Math.min(100, +mm.volume || 0));
+  mm.fadeIn = Math.max(0, Math.min(30, +mm.fadeIn || 0));
+  mm.fadeOut = Math.max(0, Math.min(30, +mm.fadeOut || 0));
+  mm.duck = !!mm.duck;
+  mm.mute = (Array.isArray(mm.mute) ? mm.mute : []).map(r => ({ start: +r.start || 0, end: +r.end || 0 })).filter(r => r.end > r.start);
+  return { segments: segs, grade: grade.normalize({ ...e.grade, lut: p.grade && p.grade.lut }), musicMix: mm };
+}
+
+module.exports = { scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };

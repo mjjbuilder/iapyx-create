@@ -1,0 +1,195 @@
+// Turns the edit into a video.
+//
+// 1. Each segment is encoded on its own (graded, scaled, constant frame rate, PCM audio
+//    with tiny fades so jump cuts don't click). Segments are cached by their content,
+//    so a revision only re-encodes the parts that changed.
+// 2. The optional fundraiser end card is drawn (title, note, link, QR code).
+// 3. Segments are joined with ffmpeg's concat demuxer (no re-encode).
+// 4. One last pass lays the music under the voice (ducked while you talk, muted where
+//    asked, faded in and out) and normalizes loudness for YouTube (-14 LUFS).
+//
+// The preview runs the same steps at 720p, so what you review is what you get.
+// ffmpeg runs with cwd set to the cache folder and filters only name files there,
+// which avoids Windows path escaping in filter strings.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const media = require('./media');
+const grade = require('./grade');
+const { Ass } = require('./ass');
+const { segLen, fpsOf } = require('./edit');
+
+const PROFILES = {
+  'YouTube 1080p': { width: 1920, height: 1080, crf: 18, preset: 'medium' },
+  'YouTube 4K': { width: 3840, height: 2160, crf: 18, preset: 'medium' },
+  'Vertical 1080x1920 (Shorts, TikTok, Reels)': { width: 1080, height: 1920, crf: 18, preset: 'medium' }
+};
+const PREVIEW = { width: 1280, height: 720, crf: 24, preset: 'veryfast' };
+const FONTS_DIR = path.join(__dirname, '..', '..', 'assets', 'fonts').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+
+const hash = o => crypto.createHash('sha1').update(JSON.stringify(o)).digest('hex').slice(0, 16);
+const shortUrl = u => { try { const x = new URL(u); return (x.host + x.pathname).replace(/^www\./, '').replace(/\/$/, ''); } catch { return u; } };
+const abs = (dir, p) => (path.isAbsolute(p) ? p : path.join(dir, p));
+
+function profileFor(p, kind) {
+  const fin = PROFILES[p.render.profile] || PROFILES['YouTube 1080p'];
+  if (kind !== 'preview') return fin;
+  return fin.height > fin.width ? { ...PREVIEW, width: 720, height: 1280 } : PREVIEW;
+}
+
+function endCardLength(p) { const f = p.fundraiser || {}; return f.enabled && f.url ? Math.max(3, +f.duration || 8) : 0; }
+
+class Builder {
+  constructor(dir, project, { onProgress } = {}) {
+    this.dir = dir; this.p = project;
+    this.onProgress = onProgress || (() => {});
+    this.proc = null; this.cancelled = false;
+  }
+  cancel() { this.cancelled = true; try { this.proc && this.proc.kill(); } catch { /* gone */ } }
+  ff(args, cwd, total, sub) {
+    if (this.cancelled) throw new Error('Cancelled');
+    return media.ffmpeg(args, { cwd, onSpawn: pr => { this.proc = pr; }, onStderr: s => sub && media.progress(s, total, sub) });
+  }
+
+  // kind: 'preview' or 'final'
+  async build(kind, outFile) {
+    const p = this.p;
+    if (!p.segments.length) throw new Error('Nothing to build yet. Add footage and press "Put it together" first.');
+    const prof = profileFor(p, kind);
+    const fps = fpsOf(p.clips);
+    const cache = path.join(this.dir, '.iapyx', 'segments');
+    fs.mkdirSync(cache, { recursive: true });
+    const W = prof.width, H = prof.height;
+
+    const total = p.segments.reduce((a, s) => a + segLen(s), 0);
+    let done = 0;
+    const list = [];
+    for (let i = 0; i < p.segments.length; i++) {
+      const s = p.segments[i];
+      const clip = p.clips.find(c => c.id === s.clip);
+      if (!clip) throw new Error(`Part ${i + 1} of the edit points to a clip that is no longer in the footage folder.`);
+      if (!fs.existsSync(clip.src)) throw new Error(`Footage not found: ${clip.src}. Is the drive plugged in?`);
+      const g = grade.normalize(p.grade);
+      const lutStamp = g.lut && fs.existsSync(g.lut) ? fs.statSync(g.lut).mtimeMs : 0;
+      const key = hash({ v: 3, src: clip.src, size: clip.size, in: s.in, out: s.out, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps });
+      const seg = path.join(cache, key + '.mkv');
+      const L = segLen(s);
+      const label = `${kind === 'preview' ? 'Preview' : 'Render'}: part ${i + 1} of ${p.segments.length}`;
+      if (!fs.existsSync(seg)) {
+        this.onProgress({ stage: label, pct: done / total * 0.85 });
+        let lutName = null;
+        if (g.lut) {
+          if (!fs.existsSync(g.lut)) throw new Error(`LUT file not found: ${g.lut}`);
+          lutName = 'lut-' + hash(g.lut) + '.cube';
+          fs.copyFileSync(g.lut, path.join(cache, lutName));
+        }
+        const vf = [`scale=${W}:${H}:force_original_aspect_ratio=increase`, `crop=${W}:${H}`, 'setsar=1', `fps=${fps}`, grade.filter(g, { lutName }), 'format=yuv420p'].filter(Boolean).join(',');
+        const fade = Math.min(0.012, L / 4);
+        const af = `aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,afade=t=in:st=0:d=${fade},afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`;
+        const args = ['-y', '-ss', String(s.in), '-t', String(L), '-i', clip.src];
+        if (!clip.hasAudio) args.push('-f', 'lavfi', '-t', String(L), '-i', 'anullsrc=r=48000:cl=stereo');
+        args.push('-map', '0:v:0', '-map', clip.hasAudio ? '0:a:0' : '1:a:0', '-vf', vf, '-af', af,
+          '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60',
+          '-c:a', 'pcm_s16le', '-map_metadata', '-1', key + '.tmp.mkv');
+        await this.ff(args, cache, L, f => this.onProgress({ stage: label, pct: (done + f * L) / total * 0.85 }));
+        fs.renameSync(path.join(cache, key + '.tmp.mkv'), seg);
+      }
+      done += L;
+      list.push(seg);
+    }
+
+    const card = endCardLength(p);
+    if (card) list.push(await this.endCard(cache, prof, fps, card));
+    const D = total + card;
+
+    const work = path.join(this.dir, '.iapyx', 'work');
+    fs.mkdirSync(work, { recursive: true });
+    fs.writeFileSync(path.join(work, 'list.txt'), list.map(f => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n') + '\n');
+
+    this.onProgress({ stage: 'Adding music and finishing', pct: 0.86 });
+    const args = ['-y', '-f', 'concat', '-safe', '0', '-i', 'list.txt'];
+    const mm = p.musicMix;
+    const tracks = (p.music || []).filter(m => fs.existsSync(abs(this.dir, m.src)));
+    const fc = [];
+    if (tracks.length && mm.volume > 0) {
+      // repeat the playlist until it covers the whole video
+      const seq = [];
+      let L = 0;
+      while (L < D && seq.length < 200) for (const t of tracks) { seq.push(t); L += t.duration || D; }
+      seq.forEach(t => args.push('-i', abs(this.dir, t.src)));
+      seq.forEach((_, i) => fc.push(`[${i + 1}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[m${i}]`));
+      const vol = (mm.volume / 100).toFixed(3);
+      const mutes = (mm.mute || []).filter(r => r.end > r.start).map(r => `between(t,${(+r.start).toFixed(2)},${(+r.end).toFixed(2)})`);
+      const muteExpr = mutes.length ? `,volume='if(${mutes.join('+')},0,1)':eval=frame` : '';
+      const fi = Math.max(0, +mm.fadeIn || 0), fo = Math.max(0, +mm.fadeOut || 0);
+      fc.push(`${seq.map((_, i) => `[m${i}]`).join('')}concat=n=${seq.length}:v=0:a=1,atrim=0:${D.toFixed(3)},asetpts=N/SR/TB,volume=${vol}${muteExpr}` +
+        (fi ? `,afade=t=in:st=0:d=${fi}` : '') + (fo ? `,afade=t=out:st=${Math.max(0, D - fo).toFixed(3)}:d=${fo}` : '') + '[music]');
+      fc.push('[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=2[voice][key]');
+      if (mm.duck) fc.push('[music][key]sidechaincompress=threshold=0.03:ratio=6:attack=30:release=600[bed]');
+      else fc.push('[key]anullsink', '[music]anull[bed]');
+      fc.push('[voice][bed]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]');
+    } else {
+      fc.push('[0:a]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]');
+    }
+    fs.mkdirSync(path.dirname(outFile), { recursive: true });
+    const tmp = outFile.replace(/\.mp4$/i, '') + '.part.mp4';
+    args.push('-filter_complex', fc.join(';'), '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
+      '-c:a', 'aac', '-b:a', kind === 'preview' ? '160k' : '320k', '-movflags', '+faststart', tmp);
+    await this.ff(args, work, D, f => this.onProgress({ stage: 'Adding music and finishing', pct: 0.86 + f * 0.14 }));
+    fs.renameSync(tmp, outFile);
+    this.onProgress({ stage: 'Done', pct: 1 });
+    return { file: outFile, duration: D };
+  }
+
+  // Fundraiser end card: dark background, title, note, short link and a QR code.
+  async endCard(cache, prof, fps, D) {
+    const f = this.p.fundraiser;
+    const W = prof.width, H = prof.height;
+    const key = hash({ v: 1, f: { t: f.title, n: f.note, u: f.url, q: f.showQr !== false }, W, H, fps, D, crf: prof.crf });
+    const out = path.join(cache, 'card-' + key + '.mkv');
+    if (fs.existsSync(out)) return out;
+    fs.mkdirSync(path.join(cache, 'fonts'), { recursive: true });
+    for (const x of fs.readdirSync(FONTS_DIR)) if (x.endsWith('.ttf')) fs.copyFileSync(path.join(FONTS_DIR, x), path.join(cache, 'fonts', x));
+    const ass = new Ass(W, H);
+    const S = ass.S;
+    let qr = null;
+    if (f.showQr !== false) {
+      try { await require('qrcode').toFile(path.join(cache, 'qr-' + key + '.png'), f.url, { width: Math.round(S * 0.42), margin: 2 }); qr = 'qr-' + key + '.png'; } catch { qr = null; }
+    }
+    const portrait = H > W;
+    const side = qr && !portrait;
+    const x = side ? W * 0.08 : W / 2, an = side ? 4 : 5;
+    const y0 = side ? H * 0.36 : (qr ? H * 0.2 : H * 0.38);
+    ass.text({ text: f.title || 'Support the fundraiser', start: 0, end: D, x, y: y0, an, size: 0.075, fade: 0.6 });
+    if (f.note) ass.text({ text: f.note, start: 0.3, end: D, x, y: y0 + S * 0.1, an, size: 0.038, font: 'Space Grotesk Medium', bold: false, fg: '#c9d3e0', fade: 0.6 });
+    ass.text({ text: shortUrl(f.url), start: 0.5, end: D, x, y: side ? H * 0.66 : (qr ? H * 0.82 : H * 0.6), an, size: 0.034, font: 'Space Grotesk Medium', bold: false, fg: '#8fb3e0', fade: 0.6 });
+    fs.writeFileSync(path.join(cache, 'card-' + key + '.ass'), ass.toString());
+    const inputs = ['-f', 'lavfi', '-i', `color=c=0x0a0c0e:s=${W}x${H}:r=${fps}:d=${D}`, '-f', 'lavfi', '-t', String(D), '-i', 'anullsrc=r=48000:cl=stereo'];
+    let vf = '[0:v]null[t0]';
+    if (qr) {
+      inputs.push('-loop', '1', '-t', String(D), '-i', qr);
+      vf += `;[2:v]format=rgba,fade=t=in:st=0.6:d=0.6:alpha=1[q];[t0][q]overlay=${side ? 'W*0.92-w' : '(W-w)/2'}:${side ? '(H-h)/2' : '(H-h)/2+H*0.04'}:shortest=1[t1]`;
+    } else vf += ';[t0]null[t1]';
+    vf += `;[t1]subtitles=f=card-${key}.ass:fontsdir=fonts,fade=t=in:st=0:d=0.5,fade=t=out:st=${D - 0.8}:d=0.8,format=yuv420p[v]`;
+    await this.ff(['-y', ...inputs, '-filter_complex', vf, '-map', '[v]', '-map', '1:a', '-t', String(D),
+      '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', 'card-' + key + '.tmp.mkv'], cache);
+    fs.renameSync(path.join(cache, 'card-' + key + '.tmp.mkv'), out);
+    return out;
+  }
+}
+
+// One graded still for the Color page.
+async function gradeStill(dir, project, { clip, time }, g, out) {
+  const c = project.clips.find(x => x.id === clip) || project.clips[0];
+  if (!c) throw new Error('Add footage first.');
+  const cache = path.join(dir, '.iapyx', 'stills');
+  fs.mkdirSync(cache, { recursive: true });
+  g = grade.normalize(g);
+  let lutName = null;
+  if (g.lut && fs.existsSync(g.lut)) { lutName = 'lut-' + hash(g.lut) + '.cube'; fs.copyFileSync(g.lut, path.join(cache, lutName)); }
+  const vf = ['scale=-2:540', grade.filter(g, { lutName })].filter(Boolean).join(',');
+  await media.ffmpeg(['-y', '-ss', String(time || 0), '-i', c.src, '-frames:v', '1', '-vf', vf, '-q:v', '3', out], { cwd: cache });
+  return out;
+}
+
+module.exports = { Builder, PROFILES, gradeStill, endCardLength };

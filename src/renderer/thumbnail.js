@@ -57,13 +57,11 @@ function thumbEditorHtml() {
       <select id="th-format">${Object.entries(THUMB_FORMATS).map(([k, f]) => `<option value="${k}" ${e.format === k ? 'selected' : ''}>${f.label}</option>`).join('')}</select></div>
     <div style="margin-top:10px;${e.format === 'shorts' ? 'max-width:260px;margin-left:auto;margin-right:auto' : ''}">
       <canvas id="th-canvas" style="width:100%;aspect-ratio:${e.format === 'shorts' ? '9/16' : '16/9'};border-radius:10px;cursor:grab;display:block;touch-action:none"></canvas></div>
-    <p class="small muted" style="margin:6px 0 0">${p.thumbnail ? 'Drag the picture to move it, scroll to zoom. The dark box is where YouTube shows the video length.' : 'Pick or generate an image below.'}</p>
+    <p class="small muted" style="margin:6px 0 0">${p.thumbnail ? 'Drag the picture to move it, scroll to zoom. The dark box is where YouTube shows the video length.' : 'Import an image to start.'}</p>
     <div class="row" style="margin-top:8px"><label>Zoom <input type="range" id="th-zoom" min="1" max="4" step="0.01" value="${e.zoom}" style="width:180px"></label>
       <button class="ghost tiny" id="th-reset">Reset</button></div>
     <div class="row" style="margin-top:10px"><button id="th-export" ${p.thumbnail ? '' : 'disabled'}>Export for YouTube</button><span class="small muted" id="th-exp-note">${THUMB_FORMATS[e.format].w}×${THUMB_FORMATS[e.format].h} JPG, YouTube's recommended size</span></div>
-    <hr>
-    <label class="block">Image prompt<textarea id="t-prompt" rows="3" data-p="thumbPrompt" data-suggest placeholder="e.g. cinematic portrait of a father and son silhouetted at sunset, warm light, emotional"></textarea></label>
-    <div class="row" style="margin-top:8px"><button id="t-gen">Generate 2</button><button class="ghost" id="t-imp">Import image</button>${backendNote('image')}</div></div>`;
+    <div class="row" style="margin-top:10px"><button class="ghost" id="t-imp">Import image</button><span class="small muted">A photo or a frame you exported. Make the text in your design app.</span></div></div>`;
 }
 
 async function wireThumbEditor(el) {
@@ -92,17 +90,17 @@ async function wireThumbEditor(el) {
     e.x = drag.x + dx; e.y = drag.y + dy;
     draw();
   });
-  const end = () => { if (drag) { drag = null; cv.style.cursor = 'grab'; draw(); saveProject(); } };
+  const end = () => { if (drag) { drag = null; cv.style.cursor = 'grab'; draw(); saveProject('thumbEdit'); } };
   cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
   cv.addEventListener('wheel', ev => {
     ev.preventDefault();
     e.zoom = Math.min(4, Math.max(1, e.zoom * (ev.deltaY < 0 ? 1.06 : 1 / 1.06)));
-    $('#th-zoom', el).value = e.zoom; draw(); saveProject();
+    $('#th-zoom', el).value = e.zoom; draw(); saveProject('thumbEdit');
   }, { passive: false });
 
-  $('#th-zoom', el).oninput = ev => { e.zoom = +ev.target.value; draw(); saveProject(); };
-  $('#th-reset', el).onclick = () => { Object.assign(e, { zoom: 1, x: 0, y: 0 }); $('#th-zoom', el).value = 1; draw(); saveProject(); };
-  $('#th-format', el).onchange = ev => { e.format = ev.target.value; saveProject(); render(); };
+  $('#th-zoom', el).oninput = ev => { e.zoom = +ev.target.value; draw(); saveProject('thumbEdit'); };
+  $('#th-reset', el).onclick = () => { Object.assign(e, { zoom: 1, x: 0, y: 0 }); $('#th-zoom', el).value = 1; draw(); saveProject('thumbEdit'); };
+  $('#th-format', el).onchange = ev => { e.format = ev.target.value; saveProject('thumbEdit'); render(); };
 
   $('#th-export', el).onclick = async () => {
     const f = THUMB_FORMATS[e.format];
