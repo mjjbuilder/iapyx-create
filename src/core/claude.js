@@ -60,7 +60,8 @@ async function ask(settings, { system, prompt, content, schema, effort = 'high',
   if (schema) args.push('--json-schema', JSON.stringify(schema));
   // make sure it signs in with the subscription, never an API key that happens to be set
   const env = { ...process.env };
-  delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN;
+  // and as a fresh program, even if the app itself was started from inside a Claude session
+  for (const k of Object.keys(env)) if (/^ANTHROPIC_|^CLAUDECODE$|^CLAUDE_CODE_|^CLAUDE_AGENT_SDK/.test(k)) delete env[k];
   const cwd = path.join(os.tmpdir(), 'iapyx-claude');
   fs.mkdirSync(cwd, { recursive: true });
   const result = await new Promise((resolve, reject) => {
