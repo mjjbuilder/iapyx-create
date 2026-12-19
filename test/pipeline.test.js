@@ -10,7 +10,9 @@ const project = require('../src/core/project');
 const edit = require('../src/core/edit');
 const grade = require('../src/core/grade');
 const archive = require('../src/core/archive');
-const { Builder, gradeStill } = require('../src/core/build');
+const { Builder, gradeStill, pieces } = require('../src/core/build');
+const { Library } = require('../src/core/library');
+const transcript = require('../src/core/transcript');
 
 const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
 
@@ -93,6 +95,43 @@ const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}: ${a} vs
   const vert = await new Builder(dir, p).build('final', path.join(dir, 'exports', 'v.mp4'));
   const vi = await media.probe(vert.file);
   assert.strictEqual(vi.height, 1920);
+
+  // ---- b-roll: library, transcript estimate, placement, render ----
+  p.render.profile = 'YouTube 1080p';
+  const life = path.join(D, 'Footage', '2024-05-01 Garage Build');
+  fs.mkdirSync(life, { recursive: true });
+  const drone = path.join(life, 'drone.mp4'), phone = path.join(life, 'phone.mov');
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'mandelbrot=s=1280x720:r=30', '-t', '6', '-c:v', 'libx264', '-preset', 'ultrafast', drone]);
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc=s=720x1280:r=30:d=6', '-c:v', 'libx264', '-preset', 'ultrafast', phone]);
+  const lib = new Library(path.join(tmp, 'appdata'));
+  const st = lib.scan([path.join(D, 'Footage'), path.join(E, 'Footage')], { minSize: 0 });
+  assert(st.total >= 4, 'library finds the videos: ' + st.total);
+  // describing needs the API; fake the descriptions, but check frame grabbing for real
+  for (const c of Object.values(lib.load().clips)) {
+    const frames = await lib.frames(c);
+    assert(frames.length === 4 && frames[0][0] === 0xff && frames[0][1] === 0xd8, 'frames are JPEGs');
+    c.desc = path.basename(c.path) === 'drone.mp4' ? 'drone flying over a desert' : 'clip ' + path.basename(c.path); c.tags = [];
+  }
+  lib.save();
+  const catalog = lib.catalog({ exclude: [p.footageFolder] });
+  assert(catalog.length === 2 && !catalog.some(c => c.path.includes('Talking Head')), 'own footage excluded from b-roll');
+  await edit.assemble(p);
+  const tr = transcript.estimate(dir, p, 'Hook line one. The drone flew far. We built it in a garage.');
+  const lines = transcript.linesForEdit(p, tr);
+  assert(lines.length >= 2 && lines[0].text.startsWith('Hook'), JSON.stringify(lines));
+  const dr = catalog.find(c => c.path === drone), ph = catalog.find(c => c.path === phone);
+  p.broll = edit.anchorBroll(p, [{ at: 0.5, dur: 1.2, id: dr.id, srcIn: 1, why: 'drone' }, { at: 2.6, dur: 1.5, id: ph.id, srcIn: 0, why: 'garage' }, { at: 1, dur: 2, id: 'nope', srcIn: 0, why: '' }], catalog);
+  assert.strictEqual(p.broll.length, 2, 'unknown ids dropped');
+  const pl0 = edit.brollPlacements(p);
+  near(pl0[0].at, 0.5, 0.01, 'placement maps back to edit time');
+  const pcs = pieces(p.segments[0], p.broll);
+  assert(pcs.some(x => x.broll) && pcs[0].fadeIn && pcs[pcs.length - 1].fadeOut && !pcs[0].fadeOut, 'segment split into pieces: ' + JSON.stringify(pcs));
+  const withB = await new Builder(dir, p).build('preview', path.join(dir, '.iapyx', 'preview.mp4'));
+  near((await media.probe(withB.file)).duration, edit.totalLength(p), 0.3, 'b-roll keeps the length');
+  // cutting before the b-roll moves it earlier with its sentence
+  edit.cutRange(p, 0, 0.3);
+  near(edit.brollPlacements(p)[0].at, 0.2, 0.02, 'b-roll follows its words');
+  p.broll = [];
 
   // archive
   const pl = archive.plan(dir, p, S);

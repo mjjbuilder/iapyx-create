@@ -10,7 +10,8 @@ const DEFAULTS = {
   projectsRoot: '',
   ffmpegPath: '',        // empty = bundled ffmpeg-static
   ffprobePath: '',       // empty = bundled ffprobe-static
-  claude: { apiKey: '', model: 'claude-opus-5-5' }
+  claude: { apiKey: '', model: 'claude-opus-5-5', indexModel: 'claude-opus-5-5' },
+  elevenlabs: { apiKey: '' }   // speech-to-text, for word timing (b-roll matching)
 };
 
 let file = null;

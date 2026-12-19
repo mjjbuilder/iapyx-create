@@ -39,6 +39,41 @@ function profileFor(p, kind) {
 
 function endCardLength(p) { const f = p.fundraiser || {}; return f.enabled && f.url ? Math.max(3, +f.duration || 8) : 0; }
 
+// Split a segment (source time a..b of one talking-head clip) into pieces: plain
+// talking head, or b-roll over the talking-head audio. Audio only fades at the
+// segment's own edges (jump cuts), so b-roll cutaways don't dip the voice.
+function pieces(s, broll) {
+  const cover = broll.filter(b => b.clip === s.clip && b.t < s.out && b.t + b.dur > s.in)
+    .map(b => ({ b, a: Math.max(s.in, b.t), e: Math.min(s.out, b.t + b.dur) })).sort((x, y) => x.a - y.a);
+  const out = [];
+  let t = s.in;
+  for (const c of cover) {
+    if (c.a < t) c.a = t;
+    if (c.e - c.a < 0.2) continue;
+    if (c.a - t >= 0.05) out.push({ a: t, b: c.a });
+    else if (out.length) out[out.length - 1].b = c.a;
+    out.push({ a: c.a, b: c.e, broll: c.b });
+    t = c.e;
+  }
+  if (s.out - t >= 0.05) out.push({ a: t, b: s.out });
+  else if (out.length) out[out.length - 1].b = s.out;
+  if (!out.length) out.push({ a: s.in, b: s.out });
+  out[0].fadeIn = true; out[out.length - 1].fadeOut = true;
+  return out;
+}
+
+// Fill the frame, except for footage that's a very different shape (vertical phone
+// video in a 16:9 edit): that sits on a blurred copy of itself.
+const shapeCache = new Map();
+async function fitFilter(src, W, H) {
+  if (!shapeCache.has(src)) { const i = await media.probe(src); shapeCache.set(src, i.width && i.height ? i.width / i.height : W / H); }
+  const r = shapeCache.get(src), R = W / H;
+  if (Math.abs(Math.log(r / R)) < 0.35) return `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
+  const w4 = Math.round(W / 8) * 2, h4 = Math.round(H / 8) * 2;
+  return `split=2[bg][fg];[bg]scale=${w4}:${h4}:force_original_aspect_ratio=increase,crop=${w4}:${h4},boxblur=8:2,scale=${W}:${H},eq=brightness=-0.08[bb];` +
+    `[fg]scale=${W}:${H}:force_original_aspect_ratio=decrease[ff];[bb][ff]overlay=(W-w)/2:(H-h)/2`;
+}
+
 class Builder {
   constructor(dir, project, { onProgress } = {}) {
     this.dir = dir; this.p = project;
@@ -64,38 +99,51 @@ class Builder {
     const total = p.segments.reduce((a, s) => a + segLen(s), 0);
     let done = 0;
     const list = [];
+    const g = grade.normalize(p.grade);
+    const lutStamp = g.lut && fs.existsSync(g.lut) ? fs.statSync(g.lut).mtimeMs : 0;
+    let lutName = null;
+    if (g.lut) {
+      if (!fs.existsSync(g.lut)) throw new Error(`LUT file not found: ${g.lut}`);
+      lutName = 'lut-' + hash(g.lut) + '.cube';
+      fs.copyFileSync(g.lut, path.join(cache, lutName));
+    }
+    // b-roll gets the same look without the camera LUT (it's usually from other cameras)
+    const gB = { ...g }; delete gB.lut;
     for (let i = 0; i < p.segments.length; i++) {
       const s = p.segments[i];
       const clip = p.clips.find(c => c.id === s.clip);
       if (!clip) throw new Error(`Part ${i + 1} of the edit points to a clip that is no longer in the footage folder.`);
       if (!fs.existsSync(clip.src)) throw new Error(`Footage not found: ${clip.src}. Is the drive plugged in?`);
-      const g = grade.normalize(p.grade);
-      const lutStamp = g.lut && fs.existsSync(g.lut) ? fs.statSync(g.lut).mtimeMs : 0;
-      const key = hash({ v: 3, src: clip.src, size: clip.size, in: s.in, out: s.out, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps });
-      const seg = path.join(cache, key + '.mkv');
-      const L = segLen(s);
       const label = `${kind === 'preview' ? 'Preview' : 'Render'}: part ${i + 1} of ${p.segments.length}`;
-      if (!fs.existsSync(seg)) {
-        this.onProgress({ stage: label, pct: done / total * 0.85 });
-        let lutName = null;
-        if (g.lut) {
-          if (!fs.existsSync(g.lut)) throw new Error(`LUT file not found: ${g.lut}`);
-          lutName = 'lut-' + hash(g.lut) + '.cube';
-          fs.copyFileSync(g.lut, path.join(cache, lutName));
+      for (const pc of pieces(s, p.broll || [])) {
+        const L = pc.b - pc.a;
+        const br = pc.broll;
+        if (br && !fs.existsSync(br.src)) throw new Error(`B-roll clip not found: ${br.src}. Is the drive plugged in?`);
+        const bIn = br ? br.srcIn + (pc.a - br.t) : 0;
+        const key = hash({ v: 4, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
+          br: br ? { src: br.src, at: +bIn.toFixed(3) } : null });
+        const seg = path.join(cache, key + '.mkv');
+        if (!fs.existsSync(seg)) {
+          this.onProgress({ stage: label, pct: done / total * 0.85 });
+          const fit = br ? await fitFilter(br.src, W, H) : `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
+          const vf = [fit, 'setsar=1', `fps=${fps}`, grade.filter(br ? gB : g, { lutName: br ? null : lutName }), 'format=yuv420p'].filter(Boolean).join(',');
+          const fade = Math.min(0.012, L / 4);
+          const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
+          const args = ['-y'];
+          if (br) args.push('-ss', bIn.toFixed(3), '-t', String(L), '-i', br.src);
+          args.push('-ss', String(pc.a), '-t', String(L), '-i', clip.src);
+          const ai = br ? 1 : 0;
+          if (!clip.hasAudio) args.push('-f', 'lavfi', '-t', String(L), '-i', 'anullsrc=r=48000:cl=stereo');
+          // tpad holds the last frame if a b-roll clip is a little shorter than its slot
+          args.push('-map', '0:v:0', '-map', clip.hasAudio ? `${ai}:a:0` : `${ai + 1}:a:0`, '-vf', vf + (br ? `,tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}` : ''), '-af', af,
+            '-t', String(L), '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60',
+            '-c:a', 'pcm_s16le', '-map_metadata', '-1', key + '.tmp.mkv');
+          await this.ff(args, cache, L, f => this.onProgress({ stage: label, pct: (done + f * L) / total * 0.85 }));
+          fs.renameSync(path.join(cache, key + '.tmp.mkv'), seg);
         }
-        const vf = [`scale=${W}:${H}:force_original_aspect_ratio=increase`, `crop=${W}:${H}`, 'setsar=1', `fps=${fps}`, grade.filter(g, { lutName }), 'format=yuv420p'].filter(Boolean).join(',');
-        const fade = Math.min(0.012, L / 4);
-        const af = `aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,afade=t=in:st=0:d=${fade},afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`;
-        const args = ['-y', '-ss', String(s.in), '-t', String(L), '-i', clip.src];
-        if (!clip.hasAudio) args.push('-f', 'lavfi', '-t', String(L), '-i', 'anullsrc=r=48000:cl=stereo');
-        args.push('-map', '0:v:0', '-map', clip.hasAudio ? '0:a:0' : '1:a:0', '-vf', vf, '-af', af,
-          '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60',
-          '-c:a', 'pcm_s16le', '-map_metadata', '-1', key + '.tmp.mkv');
-        await this.ff(args, cache, L, f => this.onProgress({ stage: label, pct: (done + f * L) / total * 0.85 }));
-        fs.renameSync(path.join(cache, key + '.tmp.mkv'), seg);
+        done += L;
+        list.push(seg);
       }
-      done += L;
-      list.push(seg);
     }
 
     const card = endCardLength(p);
@@ -192,4 +240,4 @@ async function gradeStill(dir, project, { clip, time }, g, out) {
   return out;
 }
 
-module.exports = { Builder, PROFILES, gradeStill, endCardLength };
+module.exports = { Builder, PROFILES, gradeStill, endCardLength, pieces };

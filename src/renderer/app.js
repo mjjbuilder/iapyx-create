@@ -86,7 +86,7 @@ const progressBar = kind => `<div class="progress" style="margin-top:10px"><div 
 function renderNav() {
   const nav = $('#stages');
   const tab = (k, icon, label) => `<button data-stage="${k}" class="${S.stage === k ? 'on' : ''}"><span class="n">${icon}</span>${label}</button>`;
-  let h = tab('home', '◆', 'Projects') + tab('setup', '⚙', 'Setup');
+  let h = tab('home', '◆', 'Projects') + tab('library', '▦', 'Footage library') + tab('setup', '⚙', 'Setup');
   if (S.dir) {
     h += `<div class="sep"></div><div class="small muted" style="padding:4px 10px 6px;font-family:var(--head)">${esc(S.project.name)}</div>`;
     h += STAGES.map(([k, l], i) => tab(k, i + 1, l)).join('');
@@ -102,7 +102,7 @@ function go(stage) { flushSave(); S.stage = stage; $('#main').scrollTop = 0; ren
 function render() {
   renderNav();
   $('#projname').textContent = S.project && S.dir ? S.project.name : '';
-  const fn = (S.stage === 'home' || S.stage === 'setup' || S.dir) ? (VIEWS[S.stage] || VIEWS.home) : VIEWS.home;
+  const fn = (['home', 'setup', 'library'].includes(S.stage) || S.dir) ? (VIEWS[S.stage] || VIEWS.home) : VIEWS.home;
   // A slow view that finishes late writes into a detached node, not over the page you're on.
   const n = S.renderN = (S.renderN || 0) + 1;
   const box = document.createElement('div');
@@ -198,8 +198,13 @@ VIEWS.setup = async el => {
     <p class="small muted">Claude reads your review notes and changes the edit, suggests titles, and gives script notes. It uses your own API key and bills your Anthropic account. Get a key at <a href="#" data-ext="https://console.anthropic.com/settings/keys">console.anthropic.com</a> under API keys.</p>
     <div class="row"><input id="s-key" type="password" style="flex:1;min-width:320px" placeholder="${s.claude.hasKey ? 'Saved. Paste a new key to replace it.' : 'sk-ant-...'}"><button id="s-savekey">Save key</button><button class="ghost" id="s-test" ${s.claude.hasKey ? '' : 'disabled'}>Test</button></div>
     <p class="small" id="s-keynote">${s.claude.hasKey ? '<span class="ok">Key saved on this PC.</span>' : '<span class="muted">No key yet.</span>'}</p>
-    <label class="block" style="max-width:420px">Model<select id="s-model">${models.map(([id, l]) => `<option value="${id}" ${s.claude.model === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+    <div class="grid2"><label class="block">Model for editing, titles and notes<select id="s-model">${models.map(([id, l]) => `<option value="${id}" ${s.claude.model === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+    <label class="block">Model for describing your footage library<select id="s-imodel">${models.map(([id, l]) => `<option value="${id}" ${s.claude.indexModel === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
   </div>
+  <div class="card"><h3>ElevenLabs (transcription)</h3>
+    <p class="small muted">Turns what you say into words with exact times, so b-roll lands on the right sentence. About $0.20 per hour of audio on your ElevenLabs account. Each clip is transcribed once and saved in the project. Get a key at <a href="#" data-ext="https://elevenlabs.io/app/settings/api-keys">elevenlabs.io</a> (Settings, API keys).</p>
+    <div class="row"><input id="s-elkey" type="password" style="flex:1;min-width:320px" placeholder="${s.elevenlabs.hasKey ? 'Saved. Paste a new key to replace it.' : 'ElevenLabs API key'}"><button id="s-saveel">Save key</button></div>
+    <p class="small">${s.elevenlabs.hasKey ? '<span class="ok">Key saved on this PC.</span>' : '<span class="muted">No key yet.</span>'}</p></div>
   <div class="card"><h3>Drives</h3>
     <p class="small muted">Where your videos live and where Archive copies them. Archive copies footage to the footage folder on the archive drive (the one listed below that's on it) and the project to <b>&lt;archive&gt;\\_Master Backup</b>, keeping the same folder names.</p>
     <div class="grid2">
@@ -222,10 +227,54 @@ VIEWS.setup = async el => {
     catch (e) { $('#s-keynote', el).innerHTML = `<span class="bad">${esc(cleanErr(e))}</span>`; }
   };
   $('#s-model', el).onchange = e => call('settings:set', { claude: { model: e.target.value } });
+  $('#s-imodel', el).onchange = e => call('settings:set', { claude: { indexModel: e.target.value } });
+  $('#s-saveel', el).onclick = async () => {
+    const k = $('#s-elkey', el).value.trim(); if (k.length < 20) return toast('Paste the whole ElevenLabs key.', true);
+    await call('settings:set', { elevenlabs: { apiKey: k } }); toast('Key saved'); render();
+  };
   $$('[data-s]', el).forEach(i => i.addEventListener('change', () => {
     const v = i.dataset.s === 'footageRoots' ? i.value.split(/\r?\n/).map(x => x.trim()).filter(Boolean) : i.value.trim();
     call('settings:set', { [i.dataset.s]: v }); S.settings[i.dataset.s] = v;
   }));
+};
+
+// ---------- footage library (b-roll index, shared by all projects) ----------
+VIEWS.library = async el => {
+  const st = await call('library:status');
+  const busy = busyKind('libscan') || busyKind('describe');
+  const all = await api.invoke('library:clips').catch(() => []);
+  el.innerHTML = head('Footage library', 'Your footage, described by Claude, so the app can find b-roll that matches what you say.') + `
+  <div class="cols"><div>
+    <div class="card"><h3>Search</h3><input id="l-q" style="width:100%" placeholder="Search descriptions, e.g. drone, dinner, hospital, garage" value="${esc(S.libQ || '')}">
+      <div class="thumbs" id="l-grid" style="margin-top:12px"></div><p class="small muted" id="l-more"></p></div>
+  </div><div>
+    <div class="card"><h3>Index</h3>
+      <p class="small muted">Looks in: ${(st.roots || []).map(esc).join(', ') || 'no footage folders set (Setup)'}. A clip on both drives is listed once.</p>
+      <p>${st.total} videos found · <b>${st.described}</b> described · ${st.todo} to go${st.failed ? ` · <span class="warn">${st.failed} couldn't be read</span>` : ''}</p>
+      <div class="row"><button class="ghost" id="l-scan" ${busy ? 'disabled' : ''}>Look for new footage</button></div>
+      <hr>
+      <p class="small muted">Describing sends 4 small frames of each clip to Claude. About $${st.perClip} per clip with the model picked in Setup${st.todo ? `, so about <b>$${st.estimate}</b> for the ${st.todo} left` : ''}. It saves as it goes, so you can stop and continue later.</p>
+      <button id="l-go" ${!st.todo || busy || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('describe') ? 'Describing…' : `Describe ${st.todo} clip${st.todo === 1 ? '' : 's'}`}</button>
+      ${st.failed ? '<button class="ghost tiny" id="l-retry">Try the unreadable ones again</button>' : ''}
+      ${busyKind('describe') || busyKind('libscan') ? progressBar(busyKind('describe') ? 'describe' : 'libscan') : ''}
+    </div></div></div>`;
+  const grid = () => {
+    const q = (S.libQ || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = all.filter(c => q.every(w => (c.desc + ' ' + (c.tags || []).join(' ') + ' ' + c.date + ' ' + c.path).toLowerCase().includes(w)));
+    $('#l-grid', el).innerHTML = hits.slice(0, 120).map(c => `<div class="thumb" title="${esc(c.path)}" data-show="${esc(c.path)}">${c.thumb ? `<img src="${api.fileUrl(c.thumb)}">` : ''}<div class="cap" style="white-space:normal">${esc(c.date)} · ${clock(c.dur)}<br>${esc(c.desc)}</div></div>`).join('');
+    $('#l-more', el).textContent = hits.length > 120 ? `Showing 120 of ${hits.length}. Search to narrow it down.` : hits.length ? '' : all.length ? 'No matches.' : 'Nothing described yet.';
+    $$('[data-show]', el).forEach(t => { t.onclick = () => call('shell:show', t.dataset.show); });
+  };
+  grid();
+  $('#l-q', el).oninput = e => { S.libQ = e.target.value; grid(); };
+  $('#l-scan', el).onclick = async () => { const r = runJob('library:scan', []); setTimeout(() => S.stage === 'library' && render(), 200); try { await r; } catch { /* toast shown */ } if (S.stage === 'library') render(); };
+  $('#l-go', el).onclick = async () => {
+    if (st.estimate > 5 && !await confirmBox('Describe your footage?', `${st.todo} clips, about $${st.estimate} on your Claude API account. You can stop it any time from the bar at the top; what's done is kept.`, 'Start')) return;
+    const r = runJob('library:describe', [], { onProgress: () => {} }); setTimeout(() => S.stage === 'library' && render(), 200);
+    try { const x = await r; toast(`Described ${x.described} clips (about $${x.spent})`); } catch { /* toast shown */ }
+    if (S.stage === 'library') render();
+  };
+  if ($('#l-retry', el)) $('#l-retry', el).onclick = async () => { await call('library:retry'); render(); };
 };
 
 // ---------- 1. title & thumbnail ----------
@@ -396,7 +445,7 @@ VIEWS.review = async el => {
   const stale = p.previewRevision !== p.revision || S.gradeChanged;
   const L = editLength(p);
   const open = p.notes.filter(n => n.resolvedIn == null);
-  const working = busyKind('revise') || busyKind('preview') || busyKind('assemble');
+  const working = busyKind('revise') || busyKind('preview') || busyKind('assemble') || busyKind('broll');
   const notes = [...p.notes].sort((a, b) => a.t - b.t);
   el.innerHTML = head('Review & revise', 'Watch it, leave notes at the moments that need work, then let Claude revise.') + `
   <div class="cols"><div>
@@ -406,7 +455,7 @@ VIEWS.review = async el => {
     <div class="scrub" id="r-scrub" title="Click to jump. Each block is one part of the edit.">
       ${(() => { let a = 0; return p.segments.map((s, i) => { const w = segLen(s) / L * 100; const h = `<div class="seg ${i % 2 ? 'b' : ''}" style="left:${a / L * 100}%;width:${w}%"></div>`; a += segLen(s); return h; }).join(''); })()}
       ${notes.map(n => `<div class="mark ${n.resolvedIn != null ? 'done' : ''}" style="left:${Math.min(100, n.t / L * 100)}%${n.end != null ? `;width:${Math.max(0.4, (n.end - n.t) / L * 100)}%` : ''}" data-seek="${n.t}" title="${esc(n.text)}"></div>`).join('')}
-      <div class="sel" id="r-sel" style="display:none"></div><div class="head" id="r-head"></div>
+      <div class="sel" id="r-sel" style="display:none"></div><div id="r-blane"></div><div class="head" id="r-head"></div>
     </div>
     <div class="row small muted" style="margin:4px 0 10px"><span id="r-time">0:00.0 / ${fmt(L)}</span><span style="flex:1"></span>
       <span><span class="kbd">N</span> note here <span class="kbd">I</span>/<span class="kbd">O</span> mark start/end <span class="kbd">X</span> cut marked part <span class="kbd">Space</span> play <span class="kbd">J</span>/<span class="kbd">L</span> 5 s</span></div>
@@ -423,6 +472,13 @@ VIEWS.review = async el => {
       <p class="small muted" style="margin:6px 0 0">${!S.settings.claude.hasKey ? 'Add your Claude API key in Setup to revise from notes.' : stale ? 'Update the preview first.' : 'Claude changes the cut, the color and the music to match your notes, then rebuilds the preview.'}</p>
       ${busyKind('revise') || busyKind('preview') ? progressBar(busyKind('revise') ? 'revise' : 'preview') : ''}
     </div>
+    <div class="card"><h3>B-roll <span class="pill">${(p.broll || []).length}</span></h3>
+      <p class="small muted">Clips from your footage library that cover the talking head while you keep talking.</p>
+      <div class="list" id="r-broll" style="max-height:32vh;overflow:auto"></div>
+      <input id="r-bask" style="width:100%;margin:6px 0" placeholder="Optional: what you want, e.g. more drone footage, nothing in the first minute">
+      <button class="ghost" id="r-bfind" style="width:100%" ${working || stale || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('broll') ? 'Finding b-roll…' : (p.broll || []).length ? 'Find more b-roll' : 'Find b-roll'}</button>
+      <p class="small muted" style="margin:6px 0 0" id="r-bnote"></p>
+      ${busyKind('broll') ? progressBar('broll') : ''}</div>
     ${p.lastRevision ? `<div class="card"><h3>Last revision</h3><p class="small">${esc(p.lastRevision.summary || '')}</p></div>` : ''}
     <div class="card"><div class="row"><span class="small muted" style="flex:1">Version ${p.revision} · ${p.segments.length} parts · ${clock(L)}</span><button class="ghost tiny" id="r-undo" ${(p.history || []).length && !working ? '' : 'disabled'}>Undo last change</button></div>
       ${(p.history || []).length ? `<p class="small muted" style="margin:6px 0 0">Undo goes back to: ${esc(p.history.at(-1).label)}</p>` : ''}</div>
@@ -494,6 +550,23 @@ VIEWS.review = async el => {
     try { const r = await run; adopt(r.project); toast(r.summary || 'Revised'); } catch { await reloadProject(); }
     if (S.stage === 'review') render();
   };
+  // b-roll list and lane
+  const [broll, trs] = await Promise.all([call('broll:list', S.dir), call('transcript:status', S.dir)]);
+  $('#r-blane', el).innerHTML = broll.map(b => `<div class="blane" style="left:${b.at / L * 100}%;width:${Math.max(0.4, b.dur / L * 100)}%" data-seek="${b.at}" title="${esc(b.desc || '')}"></div>`).join('');
+  $$('#r-blane [data-seek]', el).forEach(a => { a.onclick = e => { e.stopPropagation(); seek(a.dataset.seek); }; });
+  $('#r-broll', el).innerHTML = broll.map(b => `<div class="item" style="align-items:flex-start">${b.thumb ? `<img src="${api.fileUrl(b.thumb)}" style="width:72px;border-radius:4px">` : ''}
+    <span class="grow" style="white-space:normal"><a href="#" data-bseek="${b.at}" class="small">${fmt(b.at)}</a> <span class="small">${esc(b.desc || base(b.src))}</span><div class="small muted">${esc(b.why || '')}</div></span>
+    <button class="ghost tiny" data-bdel="${b.id}">Remove</button></div>`).join('') || '<p class="small muted">None yet.</p>';
+  $$('[data-bseek]', el).forEach(a => { a.onclick = e => { e.preventDefault(); seek(a.dataset.bseek); }; });
+  $$('[data-bdel]', el).forEach(b => { b.onclick = async () => { adopt(await call('broll:remove', S.dir, b.dataset.bdel)); toast('Removed. Update the preview to see it.'); render(); }; });
+  $('#r-bnote', el).textContent = !S.settings.elevenlabs.hasKey && trs.have < trs.clips ? 'Add your ElevenLabs key in Setup: it transcribes your clips so b-roll lands on the right words.'
+    : trs.have < trs.clips ? 'Your clips get transcribed first (ElevenLabs), once.' : 'Uses your footage library and your transcript. Notes can ask for b-roll changes too.';
+  $('#r-bfind', el).onclick = async () => {
+    const run = runJob('broll:find', [S.dir, $('#r-bask', el).value.trim()]); setTimeout(() => S.stage === 'review' && render(), 200);
+    try { const r = await run; adopt(r.project); toast(r.summary || `${r.count} b-roll clips placed`); } catch { await reloadProject(); }
+    if (S.stage === 'review') render();
+  };
+
   $('#r-undo', el).onclick = async () => { await flushSave(); adopt(await call('edit:undo', S.dir)); toast('Undone. Update the preview to see it.'); render(); };
 };
 

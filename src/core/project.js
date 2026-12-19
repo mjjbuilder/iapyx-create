@@ -35,6 +35,7 @@ function emptyProject(name) {
     music: [],            // [{src (relative), name, duration}]
     cut: { removePauses: true, noiseDb: -35, minPause: 0.6, pad: 0.15 },
     segments: [],         // the edit: [{clip, in, out}]
+    broll: [],            // cutaways over the voice: [{clip, t, dur, src, srcIn, why}] (see edit.js)
     grade: {},
     musicMix: { volume: 18, duck: true, fadeIn: 1.5, fadeOut: 3, mute: [] },
     notes: [],            // [{id, t, end?, text, at, revision, resolvedIn?, reply?}]

@@ -10,9 +10,12 @@ const edit = require('../core/edit');
 const grade = require('../core/grade');
 const claude = require('../core/claude');
 const archive = require('../core/archive');
+const transcript = require('../core/transcript');
+const { Library } = require('../core/library');
 const { Builder, PROFILES, gradeStill, endCardLength } = require('../core/build');
 
 let win;
+let lib = null; // footage index, shared by all projects
 const jobs = new Map(); // id -> { cancelled, cancel }
 
 function createWindow() {
@@ -31,6 +34,7 @@ if (process.env.IAPYX_USERDATA) app.setPath('userData', process.env.IAPYX_USERDA
 
 app.whenReady().then(() => {
   settings.init(app.getPath('userData'));
+  lib = new Library(settings.dir);
   createWindow();
   // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_PROJECT=dir IAPYX_STAGE=review] captures the window and quits.
   if (process.env.IAPYX_SCREENSHOT) {
@@ -82,7 +86,7 @@ const load = dir => project.open(dir).project;
 const save = (dir, p) => project.save(dir, p);
 
 // ---- settings ----
-handle('settings:get', () => { const s = settings.get(); return { ...s, claude: { ...s.claude, apiKey: '', hasKey: !!s.claude.apiKey }, userData: settings.dir }; });
+handle('settings:get', () => { const s = settings.get(); return { ...s, claude: { ...s.claude, apiKey: '', hasKey: !!s.claude.apiKey }, elevenlabs: { apiKey: '', hasKey: !!(s.elevenlabs && s.elevenlabs.apiKey) }, userData: settings.dir }; });
 handle('settings:set', patch => { settings.set(patch); return true; });
 handle('claude:models', () => claude.MODELS);
 handle('claude:test', () => claude.test(settings.get().claude));
@@ -110,7 +114,7 @@ handle('project:create', (dir, name) => { const r = project.create(dir, name); p
 handle('project:open', dir => { const r = project.open(dir); project.recents(recentsFile(), dir); return r; });
 // The UI sends only the top-level fields it changed, so it never overwrites work a
 // background job (put together, revise) saved in the meantime.
-const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips']);
+const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll']);
 handle('project:patch', (dir, patch) => locked(dir, () => {
   const p = load(dir);
   for (const [k, v] of Object.entries(patch || {})) if (UI_FIELDS.has(k)) p[k] = v;
@@ -199,7 +203,10 @@ handle('edit:revise', dir => job('revise', async (progress, state) => {
   if (!open.length) throw new Error('No open notes to revise from.');
   if (p0.previewRevision !== p0.revision) throw new Error('The preview is out of date. Build the preview first so the note times match what you watched.');
   progress({ stage: `Claude is reading ${open.length} note${open.length > 1 ? 's' : ''}…`, pct: 0.05 });
-  const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '');
+  const tr = transcript.load(dir, p0);
+  const lines = Object.keys(tr).length ? transcript.linesForEdit(p0, tr) : [];
+  const catalog = lib.catalog({ exclude: [p0.footageFolder].filter(Boolean) });
+  const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0) });
   if (state.cancelled) throw new Error('Cancelled');
   const p = await locked(dir, () => {
     const p = load(dir);
@@ -207,6 +214,7 @@ handle('edit:revise', dir => job('revise', async (progress, state) => {
     const e = edit.validateEdit(p, r);
     edit.snapshot(p, 'Before revising from notes');
     Object.assign(p, e);
+    if (catalog.length && Array.isArray(r.broll)) p.broll = edit.anchorBroll(p, r.broll, catalog);
     p.revision++;
     for (const a of r.notes || []) {
       const n = p.notes.find(x => x.id === a.id);
@@ -222,6 +230,61 @@ handle('edit:revise', dir => job('revise', async (progress, state) => {
 
 handle('claude:titles', dir => { const { project: p, docs } = project.open(dir); return claude.titles(settings.get().claude, p, docs['script.md'] || '', docs['brief.md'] || ''); });
 handle('claude:scriptNotes', dir => job('notes', async () => { const { project: p, docs } = project.open(dir); return claude.scriptNotes(settings.get().claude, p, docs['script.md'] || ''); }));
+
+// ---- footage index (b-roll library) ----
+handle('library:status', () => ({ ...lib.status(settings.get().claude.indexModel), roots: settings.get().footageRoots }));
+handle('library:scan', () => job('libscan', async progress => {
+  progress({ stage: 'Looking through your footage folders…' });
+  return lib.scan(settings.get().footageRoots);
+}));
+handle('library:describe', () => job('describe', async (progress, state) => {
+  const s = settings.get();
+  return lib.describe(s.claude, { model: s.claude.indexModel, onProgress: progress, isCancelled: () => state.cancelled });
+}));
+handle('library:clips', () => lib.catalog().sort((a, b) => String(b.date).localeCompare(String(a.date))));
+handle('library:retry', () => { lib.retryFailed(); return lib.status(settings.get().claude.indexModel); });
+
+// ---- transcripts + b-roll ----
+handle('transcript:status', dir => { const p = load(dir); const t = transcript.load(dir, p); return { have: Object.keys(t).length, clips: p.clips.filter(c => c.hasAudio).length, source: (Object.values(t)[0] || {}).source || null }; });
+handle('transcript:run', dir => job('transcribe', async (progress, state) => {
+  const p = load(dir);
+  const t = await transcript.elevenlabs(dir, p, (settings.get().elevenlabs || {}).apiKey, { onProgress: progress, isCancelled: () => state.cancelled });
+  return { have: Object.keys(t).length };
+}));
+handle('broll:list', dir => {
+  const p = load(dir);
+  const thumbs = new Map(lib.catalog().map(c => [c.path.toLowerCase(), c.thumb]));
+  return edit.brollPlacements(p).map(b => ({ ...b, thumb: thumbs.get(String(b.src).toLowerCase()) || null }));
+});
+handle('broll:find', (dir, request) => job('broll', async (progress, state) => {
+  const s = settings.get();
+  let p0 = load(dir);
+  if (!p0.segments.length) throw new Error('Put the video together first.');
+  let tr = transcript.load(dir, p0);
+  if (p0.clips.some(c => c.hasAudio && !tr[c.id])) {
+    tr = await transcript.elevenlabs(dir, p0, (s.elevenlabs || {}).apiKey, { onProgress: x => progress({ stage: x.stage, pct: (x.pct || 0) * 0.3 }), isCancelled: () => state.cancelled });
+  }
+  const catalog = lib.catalog({ exclude: [p0.footageFolder].filter(Boolean) });
+  progress({ stage: `Claude is matching your words to ${catalog.length} clips…`, pct: 0.35 });
+  const r = await claude.matchBroll(s.claude, p0, transcript.linesForEdit(p0, tr), catalog, { existing: edit.brollPlacements(p0), ask: request || '' });
+  const p = await locked(dir, () => {
+    const p = load(dir);
+    if (p.revision !== p0.revision) throw new Error('The edit changed while Claude was working. Press Find b-roll again.');
+    edit.snapshot(p, 'Before finding b-roll');
+    p.broll = edit.anchorBroll(p, r.broll, catalog);
+    p.revision++;
+    p.lastRevision = { at: new Date().toISOString(), summary: r.summary, revision: p.revision };
+    return save(dir, p);
+  });
+  return { summary: r.summary, count: p.broll.length, ...(await preview(dir, p, progress, state, 0.5)) };
+}));
+handle('broll:remove', (dir, id) => locked(dir, () => {
+  const p = load(dir);
+  edit.snapshot(p, 'Before removing b-roll');
+  p.broll = (p.broll || []).filter(b => b.id !== id);
+  p.revision++;
+  return save(dir, p);
+}));
 
 // ---- render ----
 handle('render:profiles', () => Object.keys(PROFILES));

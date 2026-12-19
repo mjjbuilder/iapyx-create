@@ -106,3 +106,4 @@ table.setup { width: 100%; border-collapse: collapse; } table.setup td, table.se
 .scrub .sel { position: absolute; top: 0; bottom: 0; background: rgba(161,124,171,.45); border-left: 2px solid #a17cab; border-right: 2px solid #a17cab; pointer-events: none; }
 .scrub .head { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; pointer-events: none; }
 .list .item.note.done { opacity: .6; }
+.scrub .blane { position: absolute; bottom: 0; height: 9px; background: rgba(161,124,171,.95); border-radius: 2px; cursor: pointer; }

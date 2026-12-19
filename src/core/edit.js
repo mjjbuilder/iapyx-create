@@ -127,14 +127,14 @@ function cutRange(p, t0, t1) {
 function snapshot(p, label) {
   p.history = p.history || [];
   p.history.push({ revision: p.revision, at: new Date().toISOString(), label,
-    segments: p.segments, grade: p.grade, musicMix: p.musicMix, notes: p.notes.map(n => ({ id: n.id, resolvedIn: n.resolvedIn, reply: n.reply })) });
+    segments: p.segments, grade: p.grade, musicMix: p.musicMix, broll: p.broll || [], notes: p.notes.map(n => ({ id: n.id, resolvedIn: n.resolvedIn, reply: n.reply })) });
   if (p.history.length > 50) p.history.shift();
 }
 
 function undo(p) {
   const h = (p.history || []).pop();
   if (!h) return p;
-  Object.assign(p, { segments: h.segments, grade: h.grade, musicMix: h.musicMix, revision: h.revision });
+  Object.assign(p, { segments: h.segments, grade: h.grade, musicMix: h.musicMix, broll: h.broll || p.broll || [], revision: h.revision });
   for (const n of p.notes) {
     const was = (h.notes || []).find(x => x.id === n.id);
     if (was) { n.resolvedIn = was.resolvedIn; n.reply = was.reply; } else if (n.resolvedIn > p.revision) { delete n.resolvedIn; delete n.reply; }
@@ -162,4 +162,41 @@ function validateEdit(p, e) {
   return { segments: segs, grade: grade.normalize({ ...e.grade, lut: p.grade && p.grade.lut }), musicMix: mm };
 }
 
-module.exports = { scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };
+// B-roll is anchored to the talking head's own time (clip + second), so it stays with
+// its sentence when the edit around it changes. Returns where each one lands in the
+// edit now; b-roll whose sentence was cut out is left out.
+function brollPlacements(p) {
+  const out = [];
+  for (const b of p.broll || []) {
+    let acc = 0;
+    for (const s of p.segments) {
+      if (s.clip === b.clip && b.t + b.dur > s.in && b.t < s.out) {
+        const a = Math.max(b.t, s.in);
+        out.push({ ...b, at: round(acc + a - s.in) });
+        break;
+      }
+      acc += segLen(s);
+    }
+  }
+  return out.sort((x, y) => x.at - y.at);
+}
+
+// Preview time -> anchor (clip + source second)
+function anchorAt(p, t) { const l = locate(p, t); return l ? { clip: l.segment.clip, t: l.sourceTime } : null; }
+
+// B-roll from Claude: [{at (preview s), dur, id (catalog id), srcIn, why}] -> anchored entries.
+function anchorBroll(p, items, catalog) {
+  const out = [];
+  for (const it of items || []) {
+    const c = catalog.find(x => x.id === it.id);
+    if (!c) continue;
+    const a = anchorAt(p, Math.max(0, +it.at || 0));
+    if (!a) continue;
+    const dur = Math.max(1, Math.min(+it.dur || 3, 12, c.dur || 12));
+    const srcIn = Math.max(0, Math.min(+it.srcIn || 0, Math.max(0, (c.dur || dur) - dur)));
+    out.push({ id: 'b' + Math.random().toString(36).slice(2, 8), clip: a.clip, t: a.t, dur: round(dur), src: c.path, srcIn: round(srcIn), lib: c.id, why: String(it.why || '').slice(0, 200), desc: c.desc });
+  }
+  return out;
+}
+
+module.exports = { brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };

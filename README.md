@@ -10,9 +10,11 @@ A free, open-source desktop app for **simple talking-head videos**. Write the ti
 | 2 | **Script** | Write it, see the word count and time on camera, get honest notes from Claude before you film |
 | 3 | **Footage & music** | Pick the folder you filmed into and add your music files. **Put it together** cuts out the pauses (jump cuts), joins the clips in recording order, and lays the music under your voice, dipping it while you talk |
 | 4 | **Color** | Looks (Warm, Cool, Punchy, Film, Moody, Bright, Black & white) and sliders for exposure, contrast, saturation, warmth, tint, shadows, highlights and vignette, with a before/after frame. Optional .cube LUT |
-| 5 | **Review & revise** | Watch the preview. Press **N** to leave a note at that moment, **I**/**O** to mark a stretch, **X** to cut it. **Revise from notes** sends the notes to Claude, which changes the cut, color and music, then rebuilds the preview. **Undo** goes back one change at a time |
+| 5 | **Review & revise** | Watch the preview. Press **N** to leave a note at that moment, **I**/**O** to mark a stretch, **X** to cut it. **Revise from notes** sends the notes to Claude, which changes the cut, color, music and b-roll, then rebuilds the preview. **Find b-roll** pulls clips from your footage library that match what you're saying. **Undo** goes back one change at a time |
 | 6 | **Render** | YouTube 1080p, YouTube 4K, or vertical 1080×1920. Optional fundraiser end card with a QR code |
 | 7 | **Archive** | Copies the footage folder to the archive drive's footage folder (e.g. `E:\0 - Footage\<shoot>`) and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
+
+Plus a **Footage library** (shared by all projects): every video in your footage folders, described by Claude from a few frames, searchable, and used to find b-roll.
 
 Your footage is never moved, renamed or deleted. Projects only store paths to it.
 
@@ -38,6 +40,11 @@ The app calls the Claude API with your key (it bills your Anthropic account; the
 - **Script notes** before you film.
 
 The default model is Claude Opus 5.5; you can pick Sonnet 5.5 (faster, cheaper) or Fable 5.2 in Setup. If a model declines a request, the API retries it on a fallback model.
+
+- **Footage library**: Claude describes each clip from 4 small frames (about $0.01 a clip with Opus 5.5, much less with Haiku 5.5; the app shows the estimate first). Each clip is described once and the index is kept in the app's data folder.
+- **Find b-roll**: Claude reads what you say (with times) and the library's descriptions, and places cutaways that show what you're talking about. B-roll is tied to your words, so it moves with them when the edit changes.
+
+**Transcription** uses ElevenLabs Scribe with your ElevenLabs key (about $0.20 per hour of audio). Each talking-head clip is transcribed once and saved in the project's `transcripts` folder.
 
 Everything else (putting it together, color, preview, render, archive) runs on your PC with no AI.
 

@@ -10,7 +10,8 @@ const DEFAULT_MODEL = 'claude-opus-5-5';
 const MODELS = [
   ['claude-opus-5-5', 'Claude Opus 5.5 (best, default)'],
   ['claude-sonnet-5-5', 'Claude Sonnet 5.5 (faster, cheaper)'],
-  ['claude-fable-5-2', 'Claude Fable 5.2 (most capable, slowest, most expensive)']
+  ['claude-fable-5-2', 'Claude Fable 5.2 (most capable, slowest, most expensive)'],
+  ['claude-haiku-5-5', 'Claude Haiku 5.5 (fastest, cheapest)']
 ];
 
 function client(settings) {
@@ -20,12 +21,16 @@ function client(settings) {
 
 // One structured request. Fallbacks: if the model declines, the API retries on a
 // fallback model inside the same call, so a review never just stops.
-async function ask(settings, { system, prompt, schema, maxTokens = 32000, effort = 'high' }) {
+// content: a string, or content blocks (text + images). cacheSystem marks the system
+// prompt for prompt caching (used when a big, unchanging block like the footage
+// catalog is sent several times).
+async function ask(settings, { system, prompt, content, schema, maxTokens = 32000, effort = 'high', model: modelOverride, cacheSystem, withUsage }) {
   const c = client(settings);
-  const model = settings.model || DEFAULT_MODEL;
+  const model = modelOverride || settings.model || DEFAULT_MODEL;
   const params = {
-    model, max_tokens: maxTokens, system,
-    messages: [{ role: 'user', content: prompt }],
+    model, max_tokens: maxTokens,
+    system: cacheSystem ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral', ttl: '1h' } }] : system,
+    messages: [{ role: 'user', content: content || prompt }],
     output_config: { effort, ...(schema ? { format: { type: 'json_schema', schema } } : {}) }
   };
   let msg;
@@ -45,8 +50,9 @@ async function ask(settings, { system, prompt, schema, maxTokens = 32000, effort
   // if a fallback model took over, only its answer counts (after the last switch point)
   const lastSwitch = msg.content.map(b => b.type).lastIndexOf('fallback');
   const text = msg.content.slice(lastSwitch + 1).filter(b => b.type === 'text').map(b => b.text).join('');
-  if (!schema) return text;
-  try { return JSON.parse(text); } catch { throw new Error('Claude sent back something that was not valid JSON.'); }
+  let out = text;
+  if (schema) { try { out = JSON.parse(text); } catch { throw new Error('Claude sent back something that was not valid JSON.'); } }
+  return withUsage ? { data: out, usage: msg.usage, model: msg.model } : out;
 }
 
 async function test(settings) {
@@ -57,9 +63,11 @@ async function test(settings) {
 const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(1).padStart(4, '0')}`; };
 
 const num = { type: 'number' };
+const BROLL_ITEM = { type: 'object', additionalProperties: false, required: ['at', 'dur', 'id', 'srcIn', 'why'],
+  properties: { at: { type: 'number' }, dur: { type: 'number' }, id: { type: 'string' }, srcIn: { type: 'number' }, why: { type: 'string' } } };
 const REVISE_SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['summary', 'notes', 'segments', 'grade', 'musicMix'],
+  required: ['summary', 'notes', 'segments', 'grade', 'musicMix', 'broll'],
   properties: {
     summary: { type: 'string' },
     notes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'done', 'reply'],
@@ -67,6 +75,7 @@ const REVISE_SCHEMA = {
     segments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['clip', 'in', 'out'],
       properties: { clip: { type: 'string' }, in: num, out: num } } },
     grade: { type: 'object', additionalProperties: false, required: KEYS, properties: Object.fromEntries(KEYS.map(k => [k, num])) },
+    broll: { type: 'array', items: BROLL_ITEM },
     musicMix: { type: 'object', additionalProperties: false, required: ['volume', 'duck', 'fadeIn', 'fadeOut', 'mute'],
       properties: { volume: num, duck: { type: 'boolean' }, fadeIn: num, fadeOut: num,
         mute: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['start', 'end'], properties: { start: num, end: num } } } } }
@@ -82,9 +91,11 @@ What you can change:
 - grade: the color look for the whole video. Every value runs -100..100 (vignette 0..100), 0 means unchanged. exposure, contrast, saturation (-100 = black and white), warmth (+ warmer/orange, - cooler/blue), tint (+ magenta, - green), shadows, highlights, vignette. Make moderate moves (10 to 25) unless the note asks for a big change.
 - musicMix: volume 0..100 (music level under the voice; 18 is a typical bed), duck (lower music while talking), fadeIn/fadeOut seconds, mute: preview-time ranges [{start,end}] where music is silent. Mute times refer to the NEW edit's timeline, so recompute them after you change segments.
 
+- broll: cutaways that cover the talking head while the voice keeps playing. Each is {at: preview second where it starts, dur: seconds (2 to 8), id: a clip id from the footage catalog, srcIn: second inside that clip to start from, why}. Return the full list you want (keep the ones that still fit, with their current at/id/srcIn; drop or replace the ones a note objects to). If there is no catalog, return the current list unchanged. B-roll positions are in NEW edit time, so recompute them if you change segments.
+
 You cannot hear the audio or see the picture. You only know the notes, the timing and the clip names. If a note needs something you can't do (new footage, captions, a different song, text on screen), mark it done=false and say briefly why in reply. Replies are one short sentence each, written to the creator. summary is one or two sentences on what changed.`;
 
-async function revise(settings, p, notes, script = '') {
+async function revise(settings, p, notes, script = '', { lines = [], catalog = [], placements = [] } = {}) {
   // test hook: a canned answer instead of a real API call
   if (process.env.IAPYX_FAKE_REVISE) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_REVISE, 'utf8'));
   const clips = p.clips.map(c => ({ id: c.id, name: c.name, duration: +c.duration.toFixed(2) }));
@@ -111,12 +122,44 @@ ${JSON.stringify(segs)}
 Current grade: ${JSON.stringify(p.grade)}
 Current musicMix: ${JSON.stringify({ volume: p.musicMix.volume, duck: p.musicMix.duck, fadeIn: p.musicMix.fadeIn, fadeOut: p.musicMix.fadeOut, mute: p.musicMix.mute })}
 Music tracks: ${p.music.map(m => m.name).join(', ') || 'none'}
+${lines.length ? `\nWhat is said, with preview times:\n${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}\n` : ''}
+Current b-roll: ${JSON.stringify(placements.map(b => ({ at: b.at, dur: b.dur, id: b.lib, srcIn: b.srcIn, why: b.why })))}
 
 Notes to address:
 ${JSON.stringify(noteList, null, 1)}
 
 Return the complete new edit (all segments, not just changed ones), the full grade, the full musicMix, and one entry per note.`;
-  return ask(settings, { system: REVISE_SYSTEM, prompt, schema: REVISE_SCHEMA, effort: 'high' });
+  const system = REVISE_SYSTEM + (catalog.length ? `\n\nFootage catalog (for b-roll), one clip per line: id | date | seconds | description | tags\n${catalogText(catalog)}` : '');
+  return ask(settings, { system, prompt, schema: REVISE_SCHEMA, effort: 'high', cacheSystem: catalog.length > 0 });
+}
+
+function catalogText(catalog) {
+  return catalog.map(c => `${c.id} | ${c.date} | ${c.dur} | ${String(c.desc).replace(/\s+/g, ' ')} | ${(c.tags || []).join(', ')}${c.quality && !/^usable/i.test(c.quality) ? ' | ' + c.quality : ''}`).join('\n');
+}
+
+const BROLL_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'broll'],
+  properties: { summary: { type: 'string' }, broll: { type: 'array', items: BROLL_ITEM } } };
+
+const BROLL_SYSTEM = `You pick b-roll for a creator's talking-head YouTube video from his personal footage archive. B-roll is a cutaway that covers the talking head for a few seconds while his voice keeps playing.
+
+Pick clips that show what he is talking about at that moment: the places, people, projects and events he mentions. Prefer clips whose date fits the time he is describing. Good b-roll is specific; skip generic matches. Leave the talking head on screen for emotional moments, direct address to the viewer, and the first 10 seconds. Don't cover more than about a third of the video in total. Don't use the same clip twice unless you start from a different part of it. Avoid clips marked shaky, dark, blurry or accidental.
+
+Each pick: at = preview second where it starts (at the start of the words it illustrates), dur = 2 to 8 seconds, id = clip id from the catalog, srcIn = second inside the clip to start from (stay within its length), why = a few words on what it shows and which line it goes with. summary: one or two sentences for the creator.
+
+Footage catalog, one clip per line: id | date | seconds | description | tags | quality problems if any`;
+
+async function matchBroll(settings, p, lines, catalog, { existing = [], ask: extra = '' } = {}) {
+  // test hook: a canned answer instead of a real API call
+  if (process.env.IAPYX_FAKE_BROLL) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_BROLL, 'utf8'));
+  if (!catalog.length) throw new Error('The footage index is empty. Index your footage first.');
+  if (!lines.length) throw new Error('No transcript yet.');
+  const prompt = `Video: "${p.workingTitle || p.name}".
+
+What he says, with preview times (seconds):
+${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}
+${existing.length ? `\nB-roll already placed (keep these unless the request says otherwise; add around them): ${JSON.stringify(existing.map(b => ({ at: b.at, dur: b.dur, id: b.lib, why: b.why })))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
+Return the complete b-roll list.`;
+  return ask(settings, { system: BROLL_SYSTEM + '\n' + catalogText(catalog), prompt, schema: BROLL_SCHEMA, effort: 'high', cacheSystem: true });
 }
 
 const TITLES_SCHEMA = { type: 'object', additionalProperties: false, required: ['titles'],
@@ -137,4 +180,4 @@ async function scriptNotes(settings, p, script = '') {
   });
 }
 
-module.exports = { revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };
+module.exports = { ask, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };
