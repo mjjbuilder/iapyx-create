@@ -107,12 +107,33 @@ const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}: ${a} vs
   const lib = new Library(path.join(tmp, 'appdata'));
   const st = lib.scan([path.join(D, 'Footage'), path.join(E, 'Footage')], { minSize: 0 });
   assert(st.total >= 4, 'library finds the videos: ' + st.total);
-  // describing needs the API; fake the descriptions, but check frame grabbing for real
+  // check frame grabbing for real
   for (const c of Object.values(lib.load().clips)) {
     const frames = await lib.frames(c);
     assert(frames.length === 4 && frames[0][0] === 0xff && frames[0][1] === 0xd8, 'frames are JPEGs');
     c.desc = path.basename(c.path) === 'drone.mp4' ? 'drone flying over a desert' : 'clip ' + path.basename(c.path); c.tags = [];
   }
+  lib.save();
+  // describing goes through Claude Code: a stand-in "claude" that answers like `claude -p` does
+  const fakeCli = path.join(tmp, 'fake-claude.js');
+  fs.writeFileSync(fakeCli, `#!${process.execPath}
+let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end', () => {
+  const args = process.argv.slice(2), msg = JSON.parse(input.trim().split('\\n')[0]);
+  if (!args.includes('-p') || args[args.indexOf('--tools') + 1] !== '' || !args.includes('--json-schema')) { console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: 'bad args ' + args.join(' ') })); return; }
+  const n = msg.message.content.filter(b => /^Clip \\d+:/.test(b.text || '')).length, imgs = msg.message.content.filter(b => b.type === 'image').length;
+  console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '', modelUsage: { 'claude-test': {} },
+    structured_output: { clips: Array.from({ length: n }, (_, i) => ({ clip: i + 1, desc: 'clip ' + (i + 1) + ' of ' + n + ', ' + imgs + ' frames', tags: ['t'], setting: 's', people: 0, quality: 'usable', shot: 'wide' })) } }));
+});`);
+  fs.chmodSync(fakeCli, 0o755);
+  for (const c of Object.values(lib.load().clips)) { delete c.desc; delete c.error; }
+  const dres = await lib.describe({ cliPath: fakeCli }, { model: 'claude-haiku-5-5', batch: 2 });
+  assert.strictEqual(dres.left, 0, 'all described: ' + JSON.stringify(dres));
+  assert(Object.values(lib.load().clips).every(c => /of 2, 8 frames|of 1, 4 frames/.test(c.desc)), 'batched with frames: ' + Object.values(lib.load().clips).map(c => c.desc));
+  const claudeCli = require('../src/core/claude');
+  const t = await claudeCli.ask({ cliPath: fakeCli }, { system: 'x', prompt: 'Clip 1: hi', schema: { type: 'object' } });
+  assert.strictEqual(t.clips.length, 1, 'ask returns structured output');
+  for (const c of Object.values(lib.load().clips)) c.desc = path.basename(c.path) === 'drone.mp4' ? 'drone flying over a desert' : 'clip ' + path.basename(c.path);
   lib.save();
   const catalog = lib.catalog({ exclude: [p.footageFolder] });
   assert(catalog.length === 2 && !catalog.some(c => c.path.includes('Talking Head')), 'own footage excluded from b-roll');

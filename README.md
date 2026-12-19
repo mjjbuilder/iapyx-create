@@ -27,22 +27,22 @@ Your footage is never moved, renamed or deleted. Projects only store paths to it
    npm install
    npm start
    ```
-3. Open **Setup**, paste your Claude API key (from [console.anthropic.com](https://console.anthropic.com/settings/keys) › API keys), and check the drive letters.
+3. Install [Claude Code](https://claude.com/claude-code), run `claude` once in a terminal and sign in with your Claude account. Then open **Setup**, press **Test**, and check the drive letters.
 
 ffmpeg comes bundled. If `npm start` says Electron isn't installed, run `node node_modules/electron/install.js` once. To build an installer: `npm run dist`.
 
 ## Claude
 
-The app calls the Claude API with your key (it bills your Anthropic account; the key stays in the app's settings file on your PC). It's used for three things:
+The app runs Claude through Claude Code on your PC (`claude -p`, no tools, structured JSON answers), so it uses your Claude subscription (Pro or Max) rather than API credits. Big jobs count toward your plan's usage limits. It's used for these things:
 
 - **Match music to the video**: Claude can't hear audio, so the app first measures each song on your computer: energy second by second, tempo, how bright it sounds, and its quiet, building, peak and outro sections (cached in `.iapyx/music`). Claude gets those song shapes plus what you say (the transcript), 12 frames from the cut and the b-roll, and places cues: a song, where to start inside it, when it plays in the video, its level and fades. Quiet parts go under heavy moments, builds under turning points, peaks on the big lines, and the video can end on a song's real ending. Cues are tied to your words, so they move with the edit. Notes can change them ("different song here"), and **Songs in order** goes back to the simple playlist.
 - **Revise from notes**: Claude gets your open notes (with where each one falls in the edit and in the source clip), the current edit, color and music settings, and your script for context. It sends back a complete new edit, which the app checks before using it. Each note gets a short reply saying what was done, or why it couldn't be (Claude can't see the picture or hear the audio, so it works from your notes and the timing).
 - **Title ideas** from your script and notes.
 - **Script notes** before you film.
 
-The default model is Claude Opus 5.5; you can pick Sonnet 5.5 (faster, cheaper) or Fable 5.2 in Setup. If a model declines a request, the API retries it on a fallback model.
+The default model is Claude Opus 5.5; you can pick Sonnet 5.5 or Haiku 5.5 in Setup, which use less of your limits.
 
-- **Footage library**: Claude describes each clip from 4 small frames (about $0.01 a clip with Opus 5.5, much less with Haiku 5.5; the app shows the estimate first). Each clip is described once and the index is kept in the app's data folder.
+- **Footage library**: Claude describes each clip from 4 small frames, 6 clips per request, one request at a time, and at most 300 clips each time you press Describe (newest first), so a big archive doesn't burn through your limits in one go. If you hit the limit it stops and keeps what's done. Each clip is described once and the index is kept in the app's data folder.
 - **Find b-roll**: Claude reads what you say (with times) and the library's descriptions, and places cutaways that show what you're talking about. B-roll is tied to your words, so it moves with them when the edit changes.
 
 **Transcription** uses ElevenLabs Scribe with your ElevenLabs key (about $0.20 per hour of audio). Each talking-head clip is transcribed once and saved in the project's `transcripts` folder.
@@ -77,7 +77,7 @@ npm test        # builds, revises, renders and archives a test video from genera
 npm start
 ```
 
-Code map: `src/main` (Electron main process and IPC), `src/core` (`edit.js` the edit model, `build.js` preview/render, `grade.js` color, `claude.js` the API, `archive.js`), `src/renderer` (UI, plain JS, no build step).
+Code map: `src/main` (Electron main process and IPC), `src/core` (`edit.js` the edit model, `build.js` preview/render, `grade.js` color, `claude.js` the Claude Code bridge, `archive.js`), `src/renderer` (UI, plain JS, no build step).
 
 ## License
 
@@ -87,4 +87,5 @@ MIT. Bundled fonts (Inter, Space Grotesk) are under the SIL Open Font License.
 
 - **"Footage not found"**: the drive with the footage isn't plugged in, or the folder was renamed. Pick it again on Footage & music.
 - **Pauses cut too much or too little**: on Footage & music, raise or lower *Cut pauses longer than*, or set *Silence level* lower (e.g. -45) if quiet words get cut. Then put it together again (Undo brings the old edit back).
-- **Claude says the key is not valid**: paste it again in Setup and press Test.
+- **Claude Code is not signed in / not found**: open a terminal, run `claude`, sign in, then press Test in Setup.
+- **Usage limit reached**: wait for your plan's limit to reset, then press the button again. Nothing is lost.

@@ -182,7 +182,7 @@ VIEWS.home = async el => {
     <div class="hero"><h1>Say it on camera. <span class="grad-text">We'll put it together.</span></h1>
     <p class="muted">Write the title and script, film your talking head, drop the footage folder and your music in. Iapyx Create cuts the pauses, adds the music, grades the color, and lets you revise from notes with Claude. Then render and archive. Your footage is never moved or deleted.</p>
     <div class="row"><button id="h-new">+ New video</button><button class="ghost" id="h-open">Open project folder</button></div></div>
-    ${!S.settings.claude.hasKey ? `<div class="card"><h3>Connect Claude</h3><p class="muted">Add your Claude API key in Setup to use Revise from notes, title ideas and script notes. Everything else works without it.</p><button data-go="setup">Open Setup</button></div>` : ''}
+    ${!S.settings.claude.ready ? `<div class="card"><h3>Connect Claude</h3><p class="muted">Claude runs through Claude Code on this PC, using your Claude subscription. Install Claude Code and sign in once to use Revise from notes, b-roll, music matching, title ideas and script notes. Everything else works without it.</p><button data-go="setup">Open Setup</button></div>` : ''}
     <div class="card"><h3>Recent projects</h3><div class="list">${recents.length ? recents.map(r => `<div class="item"><span class="grow">${esc(base(r))}<div class="small muted">${esc(r)}</div></span><button class="ghost tiny" data-open="${esc(r)}">Open</button></div>`).join('') : '<p class="muted">None yet.</p>'}</div></div></div>`;
   $('#h-new', el).onclick = newProject;
   $('#h-open', el).onclick = async () => { const d = await call('dialog:folder', 'Open a project folder'); if (d) openProject(d); };
@@ -195,9 +195,9 @@ VIEWS.setup = async el => {
   const models = await call('claude:models');
   el.innerHTML = head('Setup', 'Claude, and where your drives are.') + `
   <div class="card"><h3>Claude</h3>
-    <p class="small muted">Claude reads your review notes and changes the edit, suggests titles, and gives script notes. It uses your own API key and bills your Anthropic account. Get a key at <a href="#" data-ext="https://console.anthropic.com/settings/keys">console.anthropic.com</a> under API keys.</p>
-    <div class="row"><input id="s-key" type="password" style="flex:1;min-width:320px" placeholder="${s.claude.hasKey ? 'Saved. Paste a new key to replace it.' : 'sk-ant-...'}"><button id="s-savekey">Save key</button><button class="ghost" id="s-test" ${s.claude.hasKey ? '' : 'disabled'}>Test</button></div>
-    <p class="small" id="s-keynote">${s.claude.hasKey ? '<span class="ok">Key saved on this PC.</span>' : '<span class="muted">No key yet.</span>'}</p>
+    <p class="small muted">Claude reads your review notes and changes the edit, matches music and b-roll, suggests titles, and gives script notes. It runs through Claude Code on this PC and uses your Claude subscription (Max), not API credits. Big jobs count toward your plan's usage limits.</p>
+    <p class="small" id="s-keynote">${s.claude.ready ? '<span class="ok">Claude Code found on this PC.</span> Press Test to check it\'s signed in.' : '<span class="warn">Claude Code wasn\'t found.</span> Install it from <a href="#" data-ext="https://claude.com/claude-code">claude.com/claude-code</a>, open a terminal, run <b>claude</b> and sign in with your Claude account, then restart this app.'}</p>
+    <div class="row" style="margin-bottom:10px"><button class="ghost" id="s-test" ${s.claude.ready ? '' : 'disabled'}>Test</button></div>
     <div class="grid2"><label class="block">Model for editing, titles and notes<select id="s-model">${models.map(([id, l]) => `<option value="${id}" ${s.claude.model === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
     <label class="block">Model for describing your footage library<select id="s-imodel">${models.map(([id, l]) => `<option value="${id}" ${s.claude.indexModel === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label></div>
   </div>
@@ -215,15 +215,9 @@ VIEWS.setup = async el => {
     </div></div>
   <p class="small muted">Settings file: ${esc(s.userData)}</p>`;
   $$('[data-ext]', el).forEach(a => { a.onclick = e => { e.preventDefault(); call('shell:external', a.dataset.ext); }; });
-  $('#s-savekey', el).onclick = async () => {
-    const k = $('#s-key', el).value.trim();
-    if (!/^sk-ant-/.test(k)) return toast('That doesn\'t look like a Claude API key (they start with sk-ant-).', true);
-    await call('settings:set', { claude: { apiKey: k } });
-    toast('Key saved'); render();
-  };
   $('#s-test', el).onclick = async () => {
     $('#s-keynote', el).innerHTML = '<span class="muted">Asking Claude…</span>';
-    try { const r = await api.invoke('claude:test'); $('#s-keynote', el).innerHTML = `<span class="ok">Works. ${esc(r.model)} answered.</span>`; }
+    try { const r = await api.invoke('claude:test'); $('#s-keynote', el).innerHTML = `<span class="ok">Works. Claude Code is signed in and answered.</span>`; }
     catch (e) { $('#s-keynote', el).innerHTML = `<span class="bad">${esc(cleanErr(e))}</span>`; }
   };
   $('#s-model', el).onchange = e => call('settings:set', { claude: { model: e.target.value } });
@@ -253,8 +247,8 @@ VIEWS.library = async el => {
       <p>${st.total} videos found · <b>${st.described}</b> described · ${st.todo} to go${st.failed ? ` · <span class="warn">${st.failed} couldn't be read</span>` : ''}</p>
       <div class="row"><button class="ghost" id="l-scan" ${busy ? 'disabled' : ''}>Look for new footage</button></div>
       <hr>
-      <p class="small muted">Describing sends 4 small frames of each clip to Claude. About $${st.perClip} per clip with the model picked in Setup${st.todo ? `, so about <b>$${st.estimate}</b> for the ${st.todo} left` : ''}. It saves as it goes, so you can stop and continue later.</p>
-      <button id="l-go" ${!st.todo || busy || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('describe') ? 'Describing…' : `Describe ${st.todo} clip${st.todo === 1 ? '' : 's'}`}</button>
+      <p class="small muted">Describing shows Claude 4 small frames of each clip, ${st.batch} clips per request, through your Claude subscription. To go easy on your plan's usage limits it does up to ${st.perRun || 300} clips each time you press it${st.requests ? ` (${st.requests} requests)` : ''}, newest footage first. If you hit the limit it stops and keeps what's done; press it again later to continue. Haiku or Sonnet in Setup use less of your limits than Opus.</p>
+      <button id="l-go" ${!st.todo || busy || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('describe') ? 'Describing…' : `Describe ${st.perRun} clip${st.perRun === 1 ? '' : 's'}${st.todo > st.perRun ? ` of ${st.todo}` : ''}`}</button>
       ${st.failed ? '<button class="ghost tiny" id="l-retry">Try the unreadable ones again</button>' : ''}
       ${busyKind('describe') || busyKind('libscan') ? progressBar(busyKind('describe') ? 'describe' : 'libscan') : ''}
     </div></div></div>`;
@@ -269,9 +263,8 @@ VIEWS.library = async el => {
   $('#l-q', el).oninput = e => { S.libQ = e.target.value; grid(); };
   $('#l-scan', el).onclick = async () => { const r = runJob('library:scan', []); setTimeout(() => S.stage === 'library' && render(), 200); try { await r; } catch { /* toast shown */ } if (S.stage === 'library') render(); };
   $('#l-go', el).onclick = async () => {
-    if (st.estimate > 5 && !await confirmBox('Describe your footage?', `${st.todo} clips, about $${st.estimate} on your Claude API account. You can stop it any time from the bar at the top; what's done is kept.`, 'Start')) return;
     const r = runJob('library:describe', [], { onProgress: () => {} }); setTimeout(() => S.stage === 'library' && render(), 200);
-    try { const x = await r; toast(`Described ${x.described} clips (about $${x.spent})`); } catch { /* toast shown */ }
+    try { const x = await r; toast(`Described ${x.described} clips${x.left ? `, ${x.left} to go` : ''}`); } catch { /* toast shown */ }
     if (S.stage === 'library') render();
   };
   if ($('#l-retry', el)) $('#l-retry', el).onclick = async () => { await call('library:retry'); render(); };
@@ -476,24 +469,24 @@ VIEWS.review = async el => {
         <a href="#" data-seek="${n.t}" class="small" style="min-width:52px">${fmt(n.t)}${n.end != null ? '<br>–' + fmt(n.end) : ''}</a>
         <span class="grow" style="white-space:normal"><span data-edit="${n.id}">${esc(n.text)}</span>${n.reply ? `<div class="small ${n.resolvedIn != null ? 'ok' : 'warn'}" style="margin-top:3px">${n.resolvedIn != null ? '✓' : '•'} ${esc(n.reply)}</div>` : ''}</span>
         <span style="display:flex;flex-direction:column;gap:4px">${n.resolvedIn != null ? `<button class="ghost tiny" data-reopen="${n.id}">Reopen</button>` : `<button class="ghost tiny" data-done="${n.id}">Done</button>`}<button class="ghost tiny" data-del="${n.id}">Delete</button></span></div>`).join('') : '<p class="muted small">No notes yet. Play the video and press N where something should change.</p>'}</div>
-      <button id="r-revise" style="width:100%;margin-top:8px" ${!open.length || working || stale || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('revise') ? 'Claude is revising…' : `Revise from ${open.length} note${open.length === 1 ? '' : 's'}`}</button>
-      <p class="small muted" style="margin:6px 0 0">${!S.settings.claude.hasKey ? 'Add your Claude API key in Setup to revise from notes.' : stale ? 'Update the preview first.' : 'Claude changes the cut, the color and the music to match your notes, then rebuilds the preview.'}</p>
+      <button id="r-revise" style="width:100%;margin-top:8px" ${!open.length || working || stale || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('revise') ? 'Claude is revising…' : `Revise from ${open.length} note${open.length === 1 ? '' : 's'}`}</button>
+      <p class="small muted" style="margin:6px 0 0">${!S.settings.claude.ready ? 'Set up Claude Code in Setup to revise from notes.' : stale ? 'Update the preview first.' : 'Claude changes the cut, the color and the music to match your notes, then rebuilds the preview.'}</p>
       ${busyKind('revise') || busyKind('preview') ? progressBar(busyKind('revise') ? 'revise' : 'preview') : ''}
     </div>
     <div class="card"><h3>B-roll <span class="pill">${(p.broll || []).length}</span></h3>
       <p class="small muted">Clips from your footage library that cover the talking head while you keep talking.</p>
       <div class="list" id="r-broll" style="max-height:32vh;overflow:auto"></div>
       <input id="r-bask" style="width:100%;margin:6px 0" placeholder="Optional: what you want, e.g. more drone footage, nothing in the first minute">
-      <button class="ghost" id="r-bfind" style="width:100%" ${working || stale || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('broll') ? 'Finding b-roll…' : (p.broll || []).length ? 'Find more b-roll' : 'Find b-roll'}</button>
+      <button class="ghost" id="r-bfind" style="width:100%" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('broll') ? 'Finding b-roll…' : (p.broll || []).length ? 'Find more b-roll' : 'Find b-roll'}</button>
       <p class="small muted" style="margin:6px 0 0" id="r-bnote"></p>
       ${busyKind('broll') ? progressBar('broll') : ''}</div>
     <div class="card"><h3>Music <span class="pill">${(p.musicPlan || []).length ? `${p.musicPlan.length} cue${p.musicPlan.length === 1 ? '' : 's'}` : 'in order'}</span></h3>
       <p class="small muted">${(p.musicPlan || []).length ? 'Claude placed your songs to fit each moment. Notes can change it (e.g. "different song here", "let the music swell").' : 'Right now your songs simply play in order under the whole video. Match music lets Claude pick which song, and which part of it, goes where.'}</p>
       <div class="list" id="r-cues" style="max-height:28vh;overflow:auto"></div>
       <input id="r-mask" style="width:100%;margin:6px 0" placeholder="Optional: e.g. keep it quiet until the turn, end on the upbeat song">
-      <div class="row"><button class="ghost" id="r-mscore" style="flex:1" ${working || !(p.music || []).length || !S.settings.claude.hasKey ? 'disabled' : ''}>${busyKind('score') ? 'Matching music…' : (p.musicPlan || []).length ? 'Match music again' : 'Match music to the video'}</button>
+      <div class="row"><button class="ghost" id="r-mscore" style="flex:1" ${working || !(p.music || []).length || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('score') ? 'Matching music…' : (p.musicPlan || []).length ? 'Match music again' : 'Match music to the video'}</button>
         ${(p.musicPlan || []).length ? `<button class="ghost tiny" id="r-mclear" ${working ? 'disabled' : ''}>Songs in order</button>` : ''}</div>
-      <p class="small muted" style="margin:6px 0 0">${!(p.music || []).length ? 'Add songs on the Footage & music page first.' : !S.settings.claude.hasKey ? 'Add your Claude API key in Setup.' : 'The app measures each song (energy, tempo, quiet and big parts), then Claude reads that with your words and frames from the cut.'}</p>
+      <p class="small muted" style="margin:6px 0 0">${!(p.music || []).length ? 'Add songs on the Footage & music page first.' : !S.settings.claude.ready ? 'Set up Claude Code in Setup.' : 'The app measures each song (energy, tempo, quiet and big parts), then Claude reads that with your words and frames from the cut.'}</p>
       ${busyKind('score') ? progressBar('score') : ''}</div>
     ${p.lastRevision ? `<div class="card"><h3>Last revision</h3><p class="small">${esc(p.lastRevision.summary || '')}</p></div>` : ''}
     <div class="card"><div class="row"><span class="small muted" style="flex:1">Version ${p.revision} · ${p.segments.length} parts · ${clock(L)}</span><button class="ghost tiny" id="r-undo" ${(p.history || []).length && !working ? '' : 'disabled'}>Undo last change</button></div>

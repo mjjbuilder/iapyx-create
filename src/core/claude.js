@@ -1,65 +1,121 @@
-// Claude API (your Anthropic API key, set in the Setup tab). Used for:
-//   revise()   turn timestamped review notes into a new edit
-//   titles()   title ideas from the script
-//   scriptNotes()  honest notes on the script
-//   scoreMusic()   place his songs (and parts of songs) to fit the mood of each moment
+// Claude, through Claude Code on this PC. Every request runs `claude -p` (print mode),
+// so it uses the Claude subscription you're signed in to (Max), not API credits.
+// Nothing is billed per request; heavy use counts toward your plan's usage limits.
+//   revise()       turn timestamped review notes into a new edit
+//   scoreMusic()   place your songs (and parts of songs) to fit the mood of each moment
 //   matchBroll()   pick b-roll from the footage library
-const Anthropic = require('@anthropic-ai/sdk');
+//   titles()       title ideas from the script
+//   scriptNotes()  honest notes on the script
+// Requests go in on stdin as one stream-json message (text + images), so long prompts
+// and video frames never touch the command line. No tools are enabled: Claude only reads
+// what it's given and answers in the JSON shape asked for.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
 const { KEYS } = require('./grade');
 const { locate, segLen } = require('./edit');
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const MODELS = [
   ['claude-opus-5-5', 'Claude Opus 5.5 (best, default)'],
-  ['claude-sonnet-5-5', 'Claude Sonnet 5.5 (faster, cheaper)'],
-  ['claude-fable-5-2', 'Claude Fable 5.2 (most capable, slowest, most expensive)'],
-  ['claude-haiku-5-5', 'Claude Haiku 5.5 (fastest, cheapest)']
+  ['claude-sonnet-5-5', 'Claude Sonnet 5.5 (faster, lighter on usage limits)'],
+  ['claude-haiku-5-5', 'Claude Haiku 5.5 (fastest, lightest on usage limits)']
 ];
 
-function client(settings) {
-  if (!settings.apiKey) throw new Error('Add your Claude API key in Setup first.');
-  return new Anthropic({ apiKey: settings.apiKey });
+// Find the Claude Code program. Native installer: %USERPROFILE%\.local\bin\claude.exe.
+// npm install: claude.cmd next to node_modules\@anthropic-ai\claude-code\cli.js (run with node).
+function findClaude(settings = {}) {
+  if (settings.cliPath) return { cmd: settings.cliPath, pre: [] };
+  if (process.platform !== 'win32') return { cmd: 'claude', pre: [] };
+  const dirs = [path.join(os.homedir(), '.local', 'bin'), ...String(process.env.PATH || '').split(';').filter(Boolean)];
+  for (const d of dirs) {
+    const exe = path.join(d, 'claude.exe');
+    if (fs.existsSync(exe)) return { cmd: exe, pre: [] };
+  }
+  for (const d of dirs) {
+    if (!fs.existsSync(path.join(d, 'claude.cmd'))) continue;
+    const js = path.join(d, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+    if (fs.existsSync(js)) return { cmd: 'node', pre: [js] };
+  }
+  return { cmd: 'claude', pre: [] };
 }
 
-// One structured request. Fallbacks: if the model declines, the API retries on a
-// fallback model inside the same call, so a review never just stops.
-// content: a string, or content blocks (text + images). cacheSystem marks the system
-// prompt for prompt caching (used when a big, unchanging block like the footage
-// catalog is sent several times).
-async function ask(settings, { system, prompt, content, schema, maxTokens = 32000, effort = 'high', model: modelOverride, cacheSystem, withUsage }) {
-  const c = client(settings);
+const LIMIT = /usage limit|limit reached|rate.?limit|out of (extra )?usage|5-hour|weekly limit/i;
+const running = new Set();
+function cancelAll() { for (const p of running) { try { p.kill(); } catch { /* gone */ } } }
+
+// One structured request. content: a string, or content blocks (text + base64 images).
+async function ask(settings, { system, prompt, content, schema, effort = 'high', model: modelOverride, withUsage, timeoutMs = 20 * 60e3 }) {
+  if (process.env.IAPYX_FAKE_CLI) return fakeAsk(schema, withUsage);
   const model = modelOverride || settings.model || DEFAULT_MODEL;
-  const params = {
-    model, max_tokens: maxTokens,
-    system: cacheSystem ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral', ttl: '1h' } }] : system,
-    messages: [{ role: 'user', content: content || prompt }],
-    output_config: { effort, ...(schema ? { format: { type: 'json_schema', schema } } : {}) }
-  };
-  let msg;
-  try {
-    const stream = c.beta.messages.stream({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
-    msg = await stream.finalMessage();
-  } catch (e) {
-    if (e instanceof Anthropic.AuthenticationError) throw new Error('Claude says the API key is not valid. Check it in Setup.');
-    if (e instanceof Anthropic.PermissionDeniedError) throw new Error('This API key cannot use that model. Pick another model in Setup.');
-    if (e instanceof Anthropic.RateLimitError) throw new Error('Claude is rate limited right now. Try again in a minute.');
-    if (e instanceof Anthropic.APIConnectionError) throw new Error('Could not reach Claude. Check your internet connection.');
-    if (e instanceof Anthropic.APIError) throw new Error(`Claude API error ${e.status || ''}: ${e.message}`);
-    throw e;
+  const blocks = typeof (content || prompt) === 'string' ? [{ type: 'text', text: content || prompt }] : [...content];
+  // Windows caps a command line at 32,767 characters: long instructions ride along on stdin
+  const longSystem = system && system.length > 6000;
+  if (longSystem) blocks.unshift({ type: 'text', text: `<instructions>\n${system}\n</instructions>` });
+  const sys = longSystem ? 'Follow the instructions at the start of the message.' : (system || 'You are a helpful assistant.');
+  const { cmd, pre } = findClaude(settings);
+  const args = [...pre, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--tools', '', '--no-session-persistence', '--model', model, '--effort', effort, '--system-prompt', sys];
+  if (schema) args.push('--json-schema', JSON.stringify(schema));
+  // make sure it signs in with the subscription, never an API key that happens to be set
+  const env = { ...process.env };
+  delete env.ANTHROPIC_API_KEY; delete env.ANTHROPIC_AUTH_TOKEN;
+  const cwd = path.join(os.tmpdir(), 'iapyx-claude');
+  fs.mkdirSync(cwd, { recursive: true });
+  const result = await new Promise((resolve, reject) => {
+    const proc = spawn(cmd, args, { cwd, env, windowsHide: true });
+    running.add(proc);
+    let buf = '', err = '', final = null;
+    const timer = setTimeout(() => { proc.kill(); reject(new Error('Claude took too long to answer. Try again.')); }, timeoutMs);
+    proc.stdout.on('data', d => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        try { const j = JSON.parse(line); if (j.type === 'result') final = j; } catch { /* not json */ }
+      }
+    });
+    proc.stderr.on('data', d => { err += d; });
+    proc.on('error', e => { clearTimeout(timer); running.delete(proc); reject(new Error(e.code === 'ENOENT'
+      ? 'Claude Code is not installed on this PC (or not found). Install it, run "claude" once in a terminal and sign in with your Claude account, then try again.'
+      : `Could not start Claude Code: ${e.message}`)); });
+    proc.on('close', code => {
+      clearTimeout(timer); running.delete(proc);
+      if (final) return resolve(final);
+      reject(new Error(code === null ? 'Cancelled' : `Claude Code stopped (${code}): ${(err.trim() || 'no answer').slice(-400)}`));
+    });
+    proc.stdin.on('error', () => { /* closed early; the close handler reports it */ });
+    proc.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content: blocks } }) + '\n');
+  });
+  if (result.is_error || result.subtype !== 'success') {
+    const why = String(result.result || (result.errors || []).join(' ') || result.subtype || 'unknown error');
+    if (LIMIT.test(why)) throw new Error(`You've hit your Claude plan's usage limit for now. ${why.slice(0, 160)}`);
+    if (/not (signed|logged) in|login|authenticat|\/login/i.test(why)) throw new Error('Claude Code is not signed in. Open a terminal, run "claude", and sign in with your Claude (Max) account.');
+    throw new Error(`Claude: ${why.slice(0, 300)}`);
   }
-  if (msg.stop_reason === 'refusal') throw new Error('Claude declined this request.');
-  if (msg.stop_reason === 'max_tokens') throw new Error('Claude ran out of room before finishing. Try fewer notes at a time.');
-  // if a fallback model took over, only its answer counts (after the last switch point)
-  const lastSwitch = msg.content.map(b => b.type).lastIndexOf('fallback');
-  const text = msg.content.slice(lastSwitch + 1).filter(b => b.type === 'text').map(b => b.text).join('');
-  let out = text;
-  if (schema) { try { out = JSON.parse(text); } catch { throw new Error('Claude sent back something that was not valid JSON.'); } }
-  return withUsage ? { data: out, usage: msg.usage, model: msg.model } : out;
+  let out = result.structured_output !== undefined ? result.structured_output : result.result;
+  if (schema && typeof out === 'string') {
+    const m = out.match(/\{[\s\S]*\}/);
+    try { out = JSON.parse(m ? m[0] : out); } catch { throw new Error('Claude sent back something that was not valid JSON.'); }
+  }
+  if (!schema && typeof out !== 'string') out = JSON.stringify(out);
+  const usedModel = Object.keys(result.modelUsage || {})[0] || model;
+  return withUsage ? { data: out, usage: result.usage || {}, model: usedModel } : out;
+}
+
+// test hook: a canned answer of the right shape, no Claude call
+function fakeAsk(schema, withUsage) {
+  const fill = sc => sc.type === 'object' ? Object.fromEntries(Object.entries(sc.properties || {}).map(([k, v]) => [k, fill(v)]))
+    : sc.type === 'array' ? [] : sc.type === 'string' ? 'test' : sc.type === 'boolean' ? false : sc.type === 'integer' || sc.type === 'number' ? 0 : null;
+  const out = schema ? fill(schema) : 'ok';
+  return withUsage ? { data: out, usage: {}, model: 'fake' } : out;
 }
 
 async function test(settings) {
-  const t = await ask(settings, { system: 'Reply with exactly: ok', prompt: 'ping', maxTokens: 2000, effort: 'low' });
-  return { ok: true, reply: t.trim().slice(0, 40), model: settings.model || DEFAULT_MODEL };
+  const t = await ask(settings, { system: 'Reply with exactly: ok', prompt: 'ping', effort: 'low', model: 'claude-haiku-5-5' });
+  return { ok: true, reply: String(t).trim().slice(0, 40), model: settings.model || DEFAULT_MODEL };
 }
 
 const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(1).padStart(4, '0')}`; };
@@ -138,7 +194,7 @@ ${JSON.stringify(noteList, null, 1)}
 
 Return the complete new edit (all segments, not just changed ones), the full grade, the full musicMix, the full b-roll and cue lists, and one entry per note.`;
   const system = REVISE_SYSTEM + (catalog.length ? `\n\nFootage catalog (for b-roll), one clip per line: id | date | seconds | description | tags\n${catalogText(catalog)}` : '');
-  return ask(settings, { system, prompt, schema: REVISE_SCHEMA, effort: 'high', cacheSystem: catalog.length > 0 });
+  return ask(settings, { system, prompt, schema: REVISE_SCHEMA, effort: 'high' });
 }
 
 function catalogText(catalog) {
@@ -167,7 +223,7 @@ What he says, with preview times (seconds):
 ${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}
 ${existing.length ? `\nB-roll already placed (keep these unless the request says otherwise; add around them): ${JSON.stringify(existing.map(b => ({ at: b.at, dur: b.dur, id: b.lib, why: b.why })))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
 Return the complete b-roll list.`;
-  return ask(settings, { system: BROLL_SYSTEM + '\n' + catalogText(catalog), prompt, schema: BROLL_SCHEMA, effort: 'high', cacheSystem: true });
+  return ask(settings, { system: BROLL_SYSTEM + '\n' + catalogText(catalog), prompt, schema: BROLL_SCHEMA, effort: 'high' });
 }
 
 const SCORE_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'cues'],
@@ -216,15 +272,15 @@ async function titles(settings, p, script = '', brief = '') {
   return (await ask(settings, {
     system: 'You write YouTube titles for a creator. Titles are honest to the video, specific, under 60 characters, and make people curious without clickbait. No emojis, no all caps.',
     prompt: `Working title: ${p.workingTitle || p.name}\nBrief: ${brief.trim() || '(none)'}\nScript:\n${script.slice(0, 30000) || '(no script yet)'}\n\nGive 8 title ideas.`,
-    schema: TITLES_SCHEMA, maxTokens: 8000, effort: 'medium'
+    schema: TITLES_SCHEMA, effort: 'medium'
   })).titles;
 }
 
 async function scriptNotes(settings, p, script = '') {
   return ask(settings, {
     system: 'You are a straight-talking editor giving notes on a talking-head YouTube script before it is filmed. Be specific and brief: point to lines, say what to cut, what is unclear, and whether the hook earns the first 30 seconds. Plain text, short bullets, no rewrite of the whole script.',
-    prompt: `Title: ${p.workingTitle || p.name}\n\nScript:\n${script}`, maxTokens: 16000, effort: 'medium'
+    prompt: `Title: ${p.workingTitle || p.name}\n\nScript:\n${script}`, effort: 'medium'
   });
 }
 
-module.exports = { ask, scoreMusic, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };
+module.exports = { cancelAll, findClaude, ask, scoreMusic, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };

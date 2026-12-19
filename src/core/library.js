@@ -12,12 +12,13 @@ const crypto = require('crypto');
 const media = require('./media');
 const claude = require('./claude');
 
-// $ per million tokens (input, output), Claude API list prices, Dec 2026
-const PRICES = { 'claude-opus-5-5': [4, 20], 'claude-sonnet-5-5': [2, 10], 'claude-haiku-5-5': [0.1, 0.5], 'claude-fable-5-2': [8, 40] };
+// Claude runs through Claude Code on your subscription, so nothing is billed per clip,
+// but thousands of clips add up against the plan's usage limits. So: several clips per
+// request (BATCH), one request at a time, and at most PER_RUN clips each time you press
+// Describe. Hitting the usage limit stops the run cleanly; the next run picks up there.
 const FRAMES = [0.12, 0.38, 0.62, 0.88];
 const FRAME_W = 512;
-// measured per clip: 4 frames at 512 px wide (~200 tokens each) + instructions, and a short answer
-const TOKENS_IN = 1250, TOKENS_OUT = 220;
+const BATCH = 6, PER_RUN = 300;
 
 const keyOf = p => path.resolve(p).toLowerCase();
 const hash = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
@@ -70,14 +71,12 @@ class Library {
     return this.status();
   }
 
-  status(model) {
+  status() {
     const all = Object.values(this.load().clips).filter(c => !c.missing);
     const todo = all.filter(c => !c.desc && !c.error);
-    const [pi, po] = PRICES[model] || PRICES['claude-opus-5-5'];
     return {
       total: all.length, described: all.filter(c => c.desc).length, todo: todo.length, failed: all.filter(c => c.error).length,
-      estimate: +(todo.length * (TOKENS_IN * pi + TOKENS_OUT * po) / 1e6).toFixed(2),
-      perClip: +((TOKENS_IN * pi + TOKENS_OUT * po) / 1e6).toFixed(4)
+      perRun: Math.min(PER_RUN, todo.length), requests: Math.ceil(Math.min(PER_RUN, todo.length) / BATCH), batch: BATCH
     };
   }
 
@@ -98,41 +97,48 @@ class Library {
     return out;
   }
 
-  // Describe every clip that isn't described yet. Saves as it goes, so it can be
-  // stopped and picked up later.
-  async describe(settings, { model, onProgress = () => {}, isCancelled = () => false, concurrency = 4 } = {}) {
+  // Describe clips that aren't described yet, newest footage first, up to `limit` per run.
+  // Saves after every request, so it can be stopped and picked up later.
+  async describe(settings, { model, onProgress = () => {}, isCancelled = () => false, limit = PER_RUN, batch = BATCH } = {}) {
     const d = this.load();
     const todo = Object.values(d.clips).filter(c => !c.missing && !c.desc && !c.error)
-      .sort((a, b) => b.mtime - a.mtime); // newest footage first
-    let done = 0, spent = 0, sinceSave = 0;
-    const [pi, po] = PRICES[model] || PRICES['claude-opus-5-5'];
-    const one = async c => {
-      try {
-        const frames = await this.frames(c);
-        const r = await claude.ask(settings, {
-          model, system: DESCRIBE_SYSTEM, schema: DESCRIBE_SCHEMA, maxTokens: 4000, effort: 'low', withUsage: true,
-          content: [
-            ...frames.map(b => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b.toString('base64') } })),
-            { type: 'text', text: `Clip: ${c.folder ? c.folder + path.sep : ''}${path.basename(c.path)}, ${c.duration.toFixed(1)} s, recorded ${String(c.created).slice(0, 10)}. These are ${frames.length} frames spread across it.` }
-          ]
-        });
-        Object.assign(c, r.data, { indexedAt: new Date().toISOString(), indexedWith: r.model });
-        spent += (r.usage.input_tokens * pi + r.usage.output_tokens * po + (r.usage.cache_read_input_tokens || 0) * pi * 0.1) / 1e6;
-      } catch (e) {
-        if (/API key|rate limited|reach Claude|cannot use that model/.test(e.message)) throw e; // stop the run
-        c.error = String(e.message).slice(0, 200);
+      .sort((a, b) => b.mtime - a.mtime).slice(0, limit);
+    let done = 0, stopped = null;
+    for (let i = 0; i < todo.length && !isCancelled() && !stopped; i += batch) {
+      const group = todo.slice(i, i + batch);
+      const content = [], ok = [];
+      for (const c of group) {
+        try {
+          const frames = await this.frames(c);
+          content.push({ type: 'text', text: `Clip ${ok.length + 1}: ${c.folder ? c.folder + path.sep : ''}${path.basename(c.path)}, ${c.duration.toFixed(1)} s, recorded ${String(c.created).slice(0, 10)}. ${frames.length} frames spread across it:` },
+            ...frames.map(b => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b.toString('base64') } })));
+          ok.push(c);
+        } catch (e) { c.error = String(e.message).slice(0, 200); done++; }
       }
-      done++; sinceSave++;
-      if (sinceSave >= 10) { this.save(); sinceSave = 0; }
-      onProgress({ stage: `Describing footage ${done}/${todo.length}: ${path.basename(c.path)}`, pct: done / todo.length, spent });
-    };
-    const queue = [...todo];
-    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-      while (queue.length && !isCancelled()) await one(queue.shift());
-    });
-    try { await Promise.all(workers); } finally { this.save(); }
-    if (isCancelled()) throw new Error('Cancelled');
-    return { described: done, spent: +spent.toFixed(2) };
+      if (ok.length) {
+        content.push({ type: 'text', text: `Describe each of the ${ok.length} clips above. Return one entry per clip, in order, with clip set to its number.` });
+        try {
+          const r = await claude.ask(settings, { model, system: DESCRIBE_SYSTEM, schema: DESCRIBE_SCHEMA, effort: 'low', withUsage: true, content });
+          for (const [k, c] of ok.entries()) {
+            const x = (r.data.clips || []).find(y => y.clip === k + 1) || (r.data.clips || [])[k];
+            if (!x) { c.error = 'no description came back'; continue; }
+            const { clip, ...rest } = x;
+            Object.assign(c, rest, { indexedAt: new Date().toISOString(), indexedWith: r.model });
+          }
+        } catch (e) {
+          // not signed in, usage limit, Claude Code missing, cancelled: stop the run, keep what's done
+          if (/usage limit|signed in|not installed|Could not start|Cancelled|too long/i.test(e.message)) stopped = e;
+          else for (const c of ok) c.error = String(e.message).slice(0, 200);
+        }
+        if (!stopped) done += ok.length;
+      }
+      this.save();
+      onProgress({ stage: `Describing footage ${done}/${todo.length}: ${path.basename(group.at(-1).path)}`, pct: done / Math.max(1, todo.length) });
+    }
+    this.save();
+    if (stopped && !/Cancelled/.test(stopped.message)) throw new Error(`${stopped.message} ${done} clips were described; press Describe again later to continue.`);
+    if (isCancelled() || stopped) throw new Error('Cancelled');
+    return { described: done, left: this.status().todo };
   }
 
   retryFailed() { for (const c of Object.values(this.load().clips)) delete c.error; this.save(); }
@@ -147,13 +153,14 @@ class Library {
   byId(id) { return this.catalog().find(c => c.id === id); }
 }
 
-const DESCRIBE_SYSTEM = `You catalog a creator's personal video archive so clips can be found later to use as b-roll in his videos. You see a few frames from one clip. Describe what is visibly in it, concretely and briefly: who or what, doing what, where, and any visible text, objects or events that someone might search for (e.g. "drone on a launch rail in a desert", "father and son at a dinner table in a cabin", "hospital hallway", "PC build, GPU close-up"). Do not guess names of people. If the frames differ a lot, describe the sequence. quality: usable, or the main problem (shaky, dark, blurry, mostly black, screen recording, accidental). people: how many people are visible at most.`;
-const DESCRIBE_SCHEMA = {
-  type: 'object', additionalProperties: false, required: ['desc', 'tags', 'setting', 'people', 'quality', 'shot'],
+const DESCRIBE_SYSTEM = `You catalog a creator's personal video archive so clips can be found later to use as b-roll in his videos. For each clip you see a few frames. Describe what is visibly in it, concretely and briefly: who or what, doing what, where, and any visible text, objects or events that someone might search for (e.g. "drone on a launch rail in a desert", "father and son at a dinner table in a cabin", "hospital hallway", "PC build, GPU close-up"). Do not guess names of people. If a clip's frames differ a lot, describe the sequence. Keep each clip separate. quality: usable, or the main problem (shaky, dark, blurry, mostly black, screen recording, accidental). people: how many people are visible at most.`;
+const CLIP_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['clip', 'desc', 'tags', 'setting', 'people', 'quality', 'shot'],
   properties: {
-    desc: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, setting: { type: 'string' },
+    clip: { type: 'integer' }, desc: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, setting: { type: 'string' },
     people: { type: 'integer' }, quality: { type: 'string' }, shot: { type: 'string' }
   }
 };
+const DESCRIBE_SCHEMA = { type: 'object', additionalProperties: false, required: ['clips'], properties: { clips: { type: 'array', items: CLIP_SCHEMA } } };
 
-module.exports = { Library, PRICES };
+module.exports = { Library, BATCH, PER_RUN };

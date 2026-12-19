@@ -87,8 +87,14 @@ const load = dir => project.open(dir).project;
 const save = (dir, p) => project.save(dir, p);
 
 // ---- settings ----
-handle('settings:get', () => { const s = settings.get(); return { ...s, claude: { ...s.claude, apiKey: '', hasKey: !!s.claude.apiKey }, elevenlabs: { apiKey: '', hasKey: !!(s.elevenlabs && s.elevenlabs.apiKey) }, userData: settings.dir }; });
+handle('settings:get', () => { const s = settings.get(); return { ...s, claude: { ...s.claude, ready: claudeFound(s.claude) }, elevenlabs: { apiKey: '', hasKey: !!(s.elevenlabs && s.elevenlabs.apiKey) }, userData: settings.dir }; });
 handle('settings:set', patch => { settings.set(patch); return true; });
+// Claude Code is "found" when its program exists (checked without running it, so no usage is spent)
+function claudeFound(c) {
+  const { cmd, pre } = claude.findClaude(c);
+  if (pre.length) return fs.existsSync(pre[0]);
+  return cmd === 'claude' ? process.platform !== 'win32' : fs.existsSync(cmd);
+}
 handle('claude:models', () => claude.MODELS);
 handle('claude:test', () => claude.test(settings.get().claude));
 
@@ -209,6 +215,7 @@ handle('edit:revise', dir => job('revise', async (progress, state) => {
   const catalog = lib.catalog({ exclude: [p0.footageFolder].filter(Boolean) });
   const tracks = await trackProfiles(dir, p0);
   const total0 = edit.totalLength(p0);
+  state.cancel = () => claude.cancelAll();
   const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0), tracks, cues: cuesForClaude(p0, tracks, total0) });
   if (state.cancelled) throw new Error('Cancelled');
   const p = await locked(dir, () => {
@@ -236,17 +243,18 @@ handle('claude:titles', dir => { const { project: p, docs } = project.open(dir);
 handle('claude:scriptNotes', dir => job('notes', async () => { const { project: p, docs } = project.open(dir); return claude.scriptNotes(settings.get().claude, p, docs['script.md'] || ''); }));
 
 // ---- footage index (b-roll library) ----
-handle('library:status', () => ({ ...lib.status(settings.get().claude.indexModel), roots: settings.get().footageRoots }));
+handle('library:status', () => ({ ...lib.status(), roots: settings.get().footageRoots }));
 handle('library:scan', () => job('libscan', async progress => {
   progress({ stage: 'Looking through your footage folders…' });
   return lib.scan(settings.get().footageRoots);
 }));
 handle('library:describe', () => job('describe', async (progress, state) => {
   const s = settings.get();
+  state.cancel = () => claude.cancelAll();
   return lib.describe(s.claude, { model: s.claude.indexModel, onProgress: progress, isCancelled: () => state.cancelled });
 }));
 handle('library:clips', () => lib.catalog().sort((a, b) => String(b.date).localeCompare(String(a.date))));
-handle('library:retry', () => { lib.retryFailed(); return lib.status(settings.get().claude.indexModel); });
+handle('library:retry', () => { lib.retryFailed(); return lib.status(); });
 
 // ---- transcripts + b-roll ----
 handle('transcript:status', dir => { const p = load(dir); const t = transcript.load(dir, p); return { have: Object.keys(t).length, clips: p.clips.filter(c => c.hasAudio).length, source: (Object.values(t)[0] || {}).source || null }; });
@@ -270,6 +278,7 @@ handle('broll:find', (dir, request) => job('broll', async (progress, state) => {
   }
   const catalog = lib.catalog({ exclude: [p0.footageFolder].filter(Boolean) });
   progress({ stage: `Claude is matching your words to ${catalog.length} clips…`, pct: 0.35 });
+  state.cancel = () => claude.cancelAll();
   const r = await claude.matchBroll(s.claude, p0, transcript.linesForEdit(p0, tr), catalog, { existing: edit.brollPlacements(p0), ask: request || '' });
   const p = await locked(dir, () => {
     const p = load(dir);
@@ -333,6 +342,7 @@ handle('music:score', (dir, request) => job('score', async (progress, state) => 
   const frames = await previewFrames(dir, total);
   progress({ stage: `Claude is pairing ${tracks.length} song${tracks.length > 1 ? 's' : ''} with the video…`, pct: 0.45 });
   const lines = Object.keys(tr).length ? transcript.linesForEdit(p0, tr) : [];
+  state.cancel = () => claude.cancelAll();
   const r = await claude.scoreMusic(s.claude, p0, { tracks, lines, frames, placements: edit.brollPlacements(p0), total, ask: request || '' });
   if (state.cancelled) throw new Error('Cancelled');
   const p = await locked(dir, () => {
