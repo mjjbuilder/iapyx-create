@@ -54,7 +54,7 @@ async function elevenlabs(dir, p, key, { onProgress = () => {}, isCancelled = ()
   if (!key) throw new Error('Add your ElevenLabs API key in Setup first.');
   fs.mkdirSync(dirOf(dir), { recursive: true });
   const have = load(dir, p);
-  const todo = p.clips.filter(c => c.hasAudio && !(have[c.id] && have[c.id].source === 'elevenlabs'));
+  const todo = p.clips.filter(c => c.hasAudio && c.camera !== 'side' && !(have[c.id] && have[c.id].source === 'elevenlabs'));
   let n = 0;
   for (const c of todo) {
     if (isCancelled()) throw new Error('Cancelled');

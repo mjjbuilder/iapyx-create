@@ -33,7 +33,7 @@ function emptyProject(name) {
     footageFolder: '',
     clips: [],            // [{id, src, name, duration, width, height, fps, hasAudio, created}]
     music: [],            // [{src (relative), name, duration}]
-    cut: { removePauses: true, noiseDb: -35, minPause: 0.6, pad: 0.15 },
+    cut: { removePauses: true, pickTakes: true, noiseDb: -35, minPause: 0.6, pad: 0.15 },
     segments: [],         // the edit: [{clip, in, out}]
     musicPlan: [],        // the score: songs placed on the edit (see edit.js); empty = playlist looped under everything
     broll: [],            // cutaways over the voice: [{clip, t, dur, src, srcIn, why}] (see edit.js)

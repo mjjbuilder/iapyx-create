@@ -133,8 +133,8 @@ const REVISE_SCHEMA = {
     summary: { type: 'string' },
     notes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'done', 'reply'],
       properties: { id: { type: 'string' }, done: { type: 'boolean' }, reply: { type: 'string' } } } },
-    segments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['clip', 'in', 'out'],
-      properties: { clip: { type: 'string' }, in: num, out: num } } },
+    segments: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['clip', 'in', 'out', 'angle'],
+      properties: { clip: { type: 'string' }, in: num, out: num, angle: { type: 'string', enum: ['main', 'side'] } } } },
     grade: { type: 'object', additionalProperties: false, required: KEYS, properties: Object.fromEntries(KEYS.map(k => [k, num])) },
     broll: { type: 'array', items: BROLL_ITEM },
     cues: { type: 'array', items: CUE_ITEM },
@@ -150,6 +150,7 @@ The edit is a list of segments played in order. Each segment is a piece of one s
 
 What you can change:
 - segments: remove, trim, split, reorder, or restore footage. To restore something that was cut, widen a segment's in/out within the clip's duration. Keep cuts on natural pauses: when trimming the start of a sentence, leave about 0.1 s before it.
+- angle (per segment): "main" is the front camera; "side" shows the side camera's picture of the same moment (the sound always comes from the main camera). The side angle hides jump cuts: switch angle at a cut between two takes. It's only available where the clip lists side coverage; elsewhere use "main". If a note asks for the other angle somewhere, split segments there as needed.
 - grade: the color look for the whole video. Every value runs -100..100 (vignette 0..100), 0 means unchanged. exposure, contrast, saturation (-100 = black and white), warmth (+ warmer/orange, - cooler/blue), tint (+ magenta, - green), shadows, highlights, vignette. Make moderate moves (10 to 25) unless the note asks for a big change.
 - musicMix: volume 0..100 (music level under the voice; 18 is a typical bed), duck (lower music while talking), fadeIn/fadeOut seconds, mute: preview-time ranges [{start,end}] where music is silent. Mute times refer to the NEW edit's timeline, so recompute them after you change segments.
 
@@ -161,10 +162,10 @@ You cannot hear the audio or see the picture. You only know the notes, the timin
 async function revise(settings, p, notes, script = '', { lines = [], catalog = [], placements = [], tracks = [], cues = [] } = {}) {
   // test hook: a canned answer instead of a real API call
   if (process.env.IAPYX_FAKE_REVISE) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_REVISE, 'utf8'));
-  const clips = p.clips.map(c => ({ id: c.id, name: c.name, duration: +c.duration.toFixed(2) }));
+  const clips = p.clips.filter(c => c.camera !== 'side').map(c => ({ id: c.id, name: c.name, duration: +c.duration.toFixed(2), ...(c.alt ? { sideCoverage: c.alt.map(a => [a.from, a.to]) } : {}) }));
   let acc = 0;
   const segs = p.segments.map((s, i) => {
-    const o = { index: i, clip: s.clip, in: s.in, out: s.out, previewStart: +acc.toFixed(2), previewEnd: +(acc + segLen(s)).toFixed(2) };
+    const o = { index: i, clip: s.clip, in: s.in, out: s.out, angle: s.angle || 'main', previewStart: +acc.toFixed(2), previewEnd: +(acc + segLen(s)).toFixed(2) };
     acc += segLen(s);
     return o;
   });
@@ -266,6 +267,51 @@ function cuePlacementsBrief(p, total) {
   return cuePlacements(p, total).map(c => ({ song: c.name, at: c.at, end: c.end, trackIn: c.trackIn, level: c.level, why: c.why }));
 }
 
+const TAKES_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'takes'],
+  properties: { summary: { type: 'string' }, takes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['clip', 'in', 'out', 'line'],
+    properties: { clip: { type: 'string' }, in: num, out: num, line: { type: 'string' } } } } } };
+
+const TAKES_SYSTEM = `You are the editor of a talking-head video, making the first clean cut from raw footage. Speakers rarely get it right in one go: they stumble, stop, restart sentences, repeat lines, say "let me redo that", or chat before and after. Your job: one clean, fluid telling of what they meant to say, built from their best takes, in a natural order.
+
+You get a transcript of every clip, as phrases with times in that clip's own seconds (word-accurate; a phrase ends where they paused), and the script if there was one. Pick takes: each is {clip, in, out, line}, a stretch of one clip to play, in the order they play.
+
+How to pick:
+- If there's a script, follow its order and cover it once; paraphrasing is fine. Without a script, follow the order it was filmed in and keep every distinct point once.
+- When something was said more than once, use the last complete, fluent take unless an earlier one is clearly better (the last one is usually the keeper).
+- Leave out false starts, stumbles, repeated words, restarts, "wait", "let me redo that", "cut", talk to someone off camera, and setup chatter before or after the real content.
+- Cut on phrase boundaries: start a take about 0.1 s before its first word and end it about 0.15 s after its last word. Never cut inside a word.
+- A take can be one phrase or a whole paragraph if it went cleanly. Keep good ad-libs.
+- line: the first few words of what the take says, so the creator can recognise it.
+summary: two or three plain sentences for the creator: how many takes you used and anything you had to work around.`;
+
+async function pickTakes(settings, p, script, transcripts, clips) {
+  // test hook: a canned answer instead of a real Claude call
+  if (process.env.IAPYX_FAKE_TAKES) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_TAKES, 'utf8'));
+  const blocks = [];
+  for (const c of clips) {
+    const ws = (transcripts[c.id] || {}).words || [];
+    const phrases = [];
+    let cur = null;
+    for (const w of ws) {
+      if (cur && (w.start - cur.end > 0.3 || cur.text.length > 140)) { phrases.push(cur); cur = null; }
+      if (!cur) cur = { start: w.start, end: w.end, text: w.w };
+      else { cur.text += ' ' + w.w; cur.end = w.end; }
+    }
+    if (cur) phrases.push(cur);
+    blocks.push(`Clip ${c.id} (${c.name}, ${c.duration.toFixed(1)} s):\n${phrases.map(x => `${x.start.toFixed(2)}-${x.end.toFixed(2)}: ${x.text}`).join('\n') || '(no speech)'}`);
+  }
+  const prompt = `Video: "${p.workingTitle || p.name}".
+
+${String(script || '').trim() ? `The script:\n<script>\n${String(script).slice(0, 60000)}\n</script>` : 'There is no script for this video.'}
+
+The clips, in the order they were filmed:
+
+${blocks.join('\n\n')}
+
+Return the takes in play order.`;
+  return ask(settings, { system: TAKES_SYSTEM, prompt, schema: TAKES_SCHEMA, effort: 'high' });
+}
+
 const TITLES_SCHEMA = { type: 'object', additionalProperties: false, required: ['titles'],
   properties: { titles: { type: 'array', items: { type: 'string' } } } };
 
@@ -284,4 +330,4 @@ async function scriptNotes(settings, p, script = '') {
   });
 }
 
-module.exports = { cancelAll, findClaude, ask, scoreMusic, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };
+module.exports = { pickTakes, cancelAll, findClaude, ask, scoreMusic, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };

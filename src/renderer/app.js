@@ -333,8 +333,11 @@ VIEWS.footage = async el => {
         <button class="ghost" id="f-pick">${p.footageFolder ? 'Change' : 'Pick folder'}</button>${p.footageFolder ? '<button class="ghost" id="f-rescan">Rescan</button>' : ''}</div>
       <p class="small muted">Every video in the folder (and its subfolders) is used, in filename order, which is the order your camera recorded them.</p>
       <div class="list" style="max-height:340px;overflow:auto">${p.clips.map(c => `<div class="item"><span class="grow">${esc(c.name)}</span><span class="small muted">${clock(c.duration)} · ${c.width}×${c.height}${c.hasAudio ? '' : ' · no sound'}</span></div>`).join('')}</div>
-      ${p.clips.length ? `<p class="small muted">${p.clips.length} clip${p.clips.length > 1 ? 's' : ''}, ${clock(len)} in total.</p>` : ''}</div>
+      ${p.clips.length ? `<p class="small muted">${p.clips.length} clip${p.clips.length > 1 ? 's' : ''}, ${clock(len)} in total.</p>` : ''}
+      <div id="f-cams"></div></div>
     <div class="card"><h3>Cutting</h3>
+      <label><input type="checkbox" data-p="cut.pickTakes"> Clean up retakes and flubs</label>
+      <p class="small muted" style="margin:2px 0 8px 24px">Claude reads what you said and keeps the best take of each part, dropping stumbles, restarts and repeats, so it plays as one smooth take. Follows your script if there is one. ${S.settings.elevenlabs.hasKey && S.settings.claude.ready ? '' : '<span class="warn">Needs Claude Code and your ElevenLabs key (Setup).</span>'}</p>
       <label><input type="checkbox" data-p="cut.removePauses"> Cut out pauses (jump cuts)</label>
       <div class="grid2" style="margin-top:8px">
         <label class="block">Cut pauses longer than (seconds)<input type="number" step="0.1" min="0.2" data-p="cut.minPause"></label>
@@ -378,6 +381,14 @@ VIEWS.footage = async el => {
   $$('[data-mplay]', el).forEach(b => { b.onclick = () => { const a = $('#m-audio', el); a.src = api.fileUrl(abs(p.music[+b.dataset.mplay].src)); a.play(); }; });
   $$('[data-mup]', el).forEach(b => { b.onclick = () => { const i = +b.dataset.mup; [p.music[i - 1], p.music[i]] = [p.music[i], p.music[i - 1]]; saveProject('music'); render(); }; });
   $$('[data-mdel]', el).forEach(b => { b.onclick = () => { p.music.splice(+b.dataset.mdel, 1); saveProject('music'); render(); }; });
+  // cameras: with a second camera, cuts switch to it so jumps don't show
+  call('footage:groups', S.dir).then(groups => {
+    if (groups.length < 2 || S.stage !== 'footage') return;
+    $('#f-cams', el).innerHTML = `<hr><h3 style="margin-top:6px">Cameras</h3><p class="small muted">The main camera's sound is used throughout. At cuts the picture switches to another camera, so jumps between takes don't show. The app lines the cameras up by their sound.</p>
+      <div class="list">${groups.map(g => `<div class="item"><span class="grow">${esc(g.group)}<div class="small muted">${g.clips} clip${g.clips === 1 ? '' : 's'}, ${clock(g.seconds)}</div></span>
+        <select data-cam="${esc(g.group)}"><option value="main" ${g.role === 'main' ? 'selected' : ''}>Main (front, its sound is used)</option><option value="side" ${g.role !== 'main' ? 'selected' : ''}>Other angle</option></select></div>`).join('')}</div>`;
+    $$('[data-cam]', el).forEach(sel => { sel.onchange = async () => { await flushSave(); adopt(await call('footage:camera', S.dir, sel.dataset.cam, sel.value)); toast('Saved. Put it together again to use it.'); render(); }; });
+  }).catch(() => {});
   $('#f-go', el).onclick = async () => {
     const run = runJob('footage:rescan', [S.dir]).then(r => { adopt(r); return runJob('edit:assemble', [S.dir]); });
     setTimeout(() => S.stage === 'footage' && render(), 300);
@@ -454,7 +465,7 @@ VIEWS.review = async el => {
     ${hasPreview ? `<video id="r-video" class="player" controls preload="auto" src="${api.fileUrl(S.dir + sep() + '.iapyx' + sep() + 'preview.mp4')}?v=${p.previewBuilt || 0}"></video>`
       : `<div class="card"><p class="muted">No preview yet.</p><button id="r-build2" ${working ? 'disabled' : ''}>Build preview</button></div>`}
     <div class="scrub" id="r-scrub" title="Click to jump. Each block is one part of the edit.">
-      ${(() => { let a = 0; return p.segments.map((s, i) => { const w = segLen(s) / L * 100; const h = `<div class="seg ${i % 2 ? 'b' : ''}" style="left:${a / L * 100}%;width:${w}%"></div>`; a += segLen(s); return h; }).join(''); })()}
+      ${(() => { let a = 0; return p.segments.map((s, i) => { const w = segLen(s) / L * 100; const h = `<div class="seg ${i % 2 ? 'b' : ''} ${s.angle === 'side' ? 'side' : ''}" title="${s.angle === 'side' ? 'Other camera angle' : ''}" style="left:${a / L * 100}%;width:${w}%"></div>`; a += segLen(s); return h; }).join(''); })()}
       ${notes.map(n => `<div class="mark ${n.resolvedIn != null ? 'done' : ''}" style="left:${Math.min(100, n.t / L * 100)}%${n.end != null ? `;width:${Math.max(0.4, (n.end - n.t) / L * 100)}%` : ''}" data-seek="${n.t}" title="${esc(n.text)}"></div>`).join('')}
       <div class="sel" id="r-sel" style="display:none"></div><div id="r-blane"></div><div id="r-mlane"></div><div class="head" id="r-head"></div>
     </div>

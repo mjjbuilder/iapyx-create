@@ -12,6 +12,7 @@ const claude = require('../core/claude');
 const archive = require('../core/archive');
 const transcript = require('../core/transcript');
 const musicfeat = require('../core/musicfeat');
+const multicam = require('../core/multicam');
 const { Library } = require('../core/library');
 const { Builder, PROFILES, gradeStill, endCardLength } = require('../core/build');
 
@@ -148,27 +149,68 @@ handle('footage:set', (dir, folder) => job('scan', progress => locked(dir, async
   const p = load(dir);
   p.footageFolder = folder;
   await edit.scanFootage(p, progress);
+  await multicam.detectCameras(p);
   return save(dir, p);
 })));
 handle('footage:rescan', dir => job('scan', progress => locked(dir, async () => {
   const p = load(dir);
   await edit.scanFootage(p, progress);
+  await multicam.detectCameras(p);
   return save(dir, p);
 })));
 handle('music:add', (dir, files) => locked(dir, async () => { const p = load(dir); await edit.addMusic(dir, p, files); return save(dir, p); }));
 
-// "Put it together": cut pauses, then build the first preview.
+// "Put it together": find the cameras and line them up, pick the best takes (or just
+// cut the pauses), choose angles, then build the first preview.
 handle('edit:assemble', dir => job('assemble', async (progress, state) => {
-  const p = await locked(dir, async () => {
+  const s = settings.get();
+  const step = (a, b) => x => progress({ stage: x.stage, pct: a + (x.pct || 0) * (b - a) });
+  let p0 = await locked(dir, async () => {
     const p = load(dir);
     if (!p.clips.length) throw new Error('No videos in the footage folder yet.');
-    if (p.segments.length) edit.snapshot(p, 'Before putting it together again');
-    await edit.assemble(p, x => progress({ stage: x.stage, pct: x.pct * 0.15 }));
-    p.revision = (p.revision || 0) + 1;
+    await multicam.detectCameras(p);
     return save(dir, p);
   });
-  return preview(dir, p, progress, state, 0.15);
+  // line up the side camera (cached per clip, so a second run is quick)
+  const synced = multicam.sideClips(p0).length ? await multicam.sync(dir, p0, { onProgress: step(0, 0.1), isCancelled: () => state.cancelled }) : null;
+  const script = (project.open(dir).docs['script.md'] || '').trim();
+  const key = (s.elevenlabs || {}).apiKey;
+  const takes = p0.cut.pickTakes !== false && key && claudeFound(s.claude);
+  let picks = null, tr = null;
+  if (takes) {
+    tr = await transcript.elevenlabs(dir, p0, key, { onProgress: step(0.1, 0.2), isCancelled: () => state.cancelled });
+    progress({ stage: 'Claude is picking your best takes…', pct: 0.2 });
+    state.cancel = () => claude.cancelAll();
+    picks = await claude.pickTakes(s.claude, p0, script, tr, multicam.mainClips(p0));
+    if (state.cancelled) throw new Error('Cancelled');
+  }
+  const p = await locked(dir, async () => {
+    const p = load(dir);
+    if (synced) for (const c of p.clips) { const x = p0.clips.find(y => y.id === c.id); if (x) { c.camera = x.camera; if (x.alt) c.alt = x.alt; else delete c.alt; } }
+    p.cameras = p0.cameras;
+    if (p.segments.length) edit.snapshot(p, 'Before putting it together again');
+    if (picks) p.segments = edit.takesToSegments(p, picks.takes, tr);
+    else await edit.assemble(p, step(0.2, 0.3));
+    multicam.autoAngles(p);
+    p.revision = (p.revision || 0) + 1;
+    const side = p.segments.filter(x => x.angle === 'side').length;
+    p.lastRevision = { at: new Date().toISOString(), revision: p.revision,
+      summary: [picks && picks.summary, synced && (synced.synced ? `Lined up the other camera with ${synced.synced} of ${synced.mains} main clips; ${side} cut${side === 1 ? '' : 's'} switch to the other camera.` : 'Could not line up the other camera with the main one by their sound, so only the main camera is used.')].filter(Boolean).join(' ') || null };
+    return save(dir, p);
+  });
+  return preview(dir, p, progress, state, 0.3);
 }));
+
+handle('footage:camera', (dir, group, role) => locked(dir, async () => {
+  const p = load(dir);
+  p.cameras = p.cameras || {};
+  if (role === 'main') for (const k of Object.keys(p.cameras)) p.cameras[k] = 'side';
+  p.cameras[group] = role;
+  await multicam.detectCameras(p);
+  for (const c of p.clips) delete c.alt;  // lined up again on the next Put it together
+  return save(dir, p);
+}));
+handle('footage:groups', dir => { const p = load(dir); const g = {}; for (const c of p.clips) { const k = multicam.groupOf(c); g[k] = g[k] || { group: k, clips: 0, seconds: 0, role: (p.cameras || {})[k] || null }; g[k].clips++; g[k].seconds += c.duration || 0; } return Object.values(g); });
 
 async function preview(dir, p, progress, state, offset = 0) {
   const b = new Builder(dir, p, { onProgress: x => progress({ stage: x.stage, pct: offset + (x.pct || 0) * (1 - offset) }) });
@@ -257,7 +299,7 @@ handle('library:clips', () => lib.catalog().sort((a, b) => String(b.date).locale
 handle('library:retry', () => { lib.retryFailed(); return lib.status(); });
 
 // ---- transcripts + b-roll ----
-handle('transcript:status', dir => { const p = load(dir); const t = transcript.load(dir, p); return { have: Object.keys(t).length, clips: p.clips.filter(c => c.hasAudio).length, source: (Object.values(t)[0] || {}).source || null }; });
+handle('transcript:status', dir => { const p = load(dir); const t = transcript.load(dir, p); return { have: Object.keys(t).length, clips: p.clips.filter(c => c.hasAudio && c.camera !== 'side').length, source: (Object.values(t)[0] || {}).source || null }; });
 handle('transcript:run', dir => job('transcribe', async (progress, state) => {
   const p = load(dir);
   const t = await transcript.elevenlabs(dir, p, (settings.get().elevenlabs || {}).apiKey, { onProgress: progress, isCancelled: () => state.cancelled });
@@ -273,7 +315,7 @@ handle('broll:find', (dir, request) => job('broll', async (progress, state) => {
   let p0 = load(dir);
   if (!p0.segments.length) throw new Error('Put the video together first.');
   let tr = transcript.load(dir, p0);
-  if (p0.clips.some(c => c.hasAudio && !tr[c.id])) {
+  if (p0.clips.some(c => c.hasAudio && c.camera !== 'side' && !tr[c.id])) {
     tr = await transcript.elevenlabs(dir, p0, (s.elevenlabs || {}).apiKey, { onProgress: x => progress({ stage: x.stage, pct: (x.pct || 0) * 0.3 }), isCancelled: () => state.cancelled });
   }
   const catalog = lib.catalog({ exclude: [p0.footageFolder].filter(Boolean) });
@@ -333,7 +375,7 @@ handle('music:score', (dir, request) => job('score', async (progress, state) => 
   if (state.cancelled) throw new Error('Cancelled');
   let tr = transcript.load(dir, p0);
   const key = (s.elevenlabs || {}).apiKey;
-  if (key && p0.clips.some(c => c.hasAudio && !tr[c.id])) {
+  if (key && p0.clips.some(c => c.hasAudio && c.camera !== 'side' && !tr[c.id])) {
     tr = await transcript.elevenlabs(dir, p0, key, { onProgress: x => progress({ stage: x.stage, pct: 0.1 + (x.pct || 0) * 0.15 }), isCancelled: () => state.cancelled });
   }
   if (p0.previewRevision !== p0.revision) { await preview(dir, p0, x => progress({ stage: x.stage, pct: 0.25 + (x.pct || 0) * 0.15 }), state); p0 = load(dir); }

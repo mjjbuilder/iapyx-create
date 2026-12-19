@@ -18,6 +18,7 @@ const media = require('./media');
 const grade = require('./grade');
 const { Ass } = require('./ass');
 const { segLen, fpsOf, cuePlacements } = require('./edit');
+const { sideFor } = require('./multicam');
 
 const PROFILES = {
   'YouTube 1080p': { width: 1920, height: 1080, crf: 18, preset: 'medium' },
@@ -120,22 +121,27 @@ class Builder {
         const br = pc.broll;
         if (br && !fs.existsSync(br.src)) throw new Error(`B-roll clip not found: ${br.src}. Is the drive plugged in?`);
         const bIn = br ? br.srcIn + (pc.a - br.t) : 0;
+        // side angle: the same moment from the second camera (picture only)
+        const sf = !br && s.angle === 'side' ? sideFor(p, s.clip, pc.a, pc.b) : null;
+        if (sf && !fs.existsSync(sf.clip.src)) throw new Error(`Side camera clip not found: ${sf.clip.src}. Is the drive plugged in?`);
+        const sIn = sf ? Math.max(0, pc.a + sf.offset) : 0;
         const key = hash({ v: 4, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
-          br: br ? { src: br.src, at: +bIn.toFixed(3) } : null });
+          br: br ? { src: br.src, at: +bIn.toFixed(3) } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3) } : null });
         const seg = path.join(cache, key + '.mkv');
         if (!fs.existsSync(seg)) {
           this.onProgress({ stage: label, pct: done / total * 0.85 });
-          const fit = br ? await fitFilter(br.src, W, H) : `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
+          const fit = br ? await fitFilter(br.src, W, H) : sf ? await fitFilter(sf.clip.src, W, H) : `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
           const vf = [fit, 'setsar=1', `fps=${fps}`, grade.filter(br ? gB : g, { lutName: br ? null : lutName }), 'format=yuv420p'].filter(Boolean).join(',');
           const fade = Math.min(0.012, L / 4);
           const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
           const args = ['-y'];
           if (br) args.push('-ss', bIn.toFixed(3), '-t', String(L), '-i', br.src);
+          else if (sf) args.push('-ss', sIn.toFixed(3), '-t', String(L), '-i', sf.clip.src);
           args.push('-ss', String(pc.a), '-t', String(L), '-i', clip.src);
-          const ai = br ? 1 : 0;
+          const ai = br || sf ? 1 : 0;
           if (!clip.hasAudio) args.push('-f', 'lavfi', '-t', String(L), '-i', 'anullsrc=r=48000:cl=stereo');
           // tpad holds the last frame if a b-roll clip is a little shorter than its slot
-          args.push('-map', '0:v:0', '-map', clip.hasAudio ? `${ai}:a:0` : `${ai + 1}:a:0`, '-vf', vf + (br ? `,tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}` : ''), '-af', af,
+          args.push('-map', '0:v:0', '-map', clip.hasAudio ? `${ai}:a:0` : `${ai + 1}:a:0`, '-vf', vf + (br || sf ? `,tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}` : ''), '-af', af,
             '-t', String(L), '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60',
             '-c:a', 'pcm_s16le', '-map_metadata', '-1', key + '.tmp.mkv');
           await this.ff(args, cache, L, f => this.onProgress({ stage: label, pct: (done + f * L) / total * 0.85 }));

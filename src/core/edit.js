@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const media = require('./media');
 const grade = require('./grade');
+const multicam = require('./multicam');
 
 const round = v => Math.round(v * 1000) / 1000;
 const segLen = s => Math.max(0, s.out - s.in);
@@ -73,9 +74,10 @@ async function addMusic(dir, p, files) {
 async function assemble(p, onProgress = () => {}) {
   const segs = [];
   const c = p.cut;
-  for (let i = 0; i < p.clips.length; i++) {
-    const clip = p.clips[i];
-    onProgress({ stage: `Finding pauses in ${path.basename(clip.src)}`, pct: i / p.clips.length });
+  const clips = multicam.mainClips(p);  // the side camera only supplies picture
+  for (let i = 0; i < clips.length; i++) {
+    const clip = clips[i];
+    onProgress({ stage: `Finding pauses in ${path.basename(clip.src)}`, pct: i / clips.length });
     let ranges = [{ start: 0, end: clip.duration }];
     if (c.removePauses && clip.hasAudio) {
       const speech = await media.speechRanges(clip.src, clip.duration, { noiseDb: c.noiseDb, minSilence: c.minPause });
@@ -150,7 +152,9 @@ function validateEdit(p, e) {
     if (!clip) throw new Error(`Part ${i + 1} of the revision uses a clip that doesn't exist.`);
     const a = Math.max(0, +s.in), b = Math.min(clip.duration, +s.out);
     if (!(b > a)) throw new Error(`Part ${i + 1} of the revision ends before it starts.`);
-    return { clip: s.clip, in: round(a), out: round(b) };
+    const seg = { clip: s.clip, in: round(a), out: round(b) };
+    if (s.angle === 'side' && multicam.sideFor(p, s.clip, seg.in, seg.out)) seg.angle = 'side';
+    return seg;
   });
   if (!segs.length) throw new Error('The revision would leave the video empty.');
   const mm = { ...p.musicMix, ...(e.musicMix || {}) };
@@ -252,4 +256,35 @@ function anchorCues(p, cues, tracks, total) {
   return out;
 }
 
-module.exports = { posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };
+// Claude's picked takes [{clip, in, out}] -> segments. Inside each take, pauses
+// longer than cut.minPause (from the word timings) are cut too, keeping cut.pad
+// around the words. Every piece remembers which take it came from (for angles).
+function takesToSegments(p, picks, transcripts) {
+  const c = p.cut || {};
+  const minPause = c.minPause || 0.6, pad = c.pad != null ? c.pad : 0.15;
+  const segs = [];
+  picks.forEach((k, take) => {
+    const clip = p.clips.find(x => x.id === k.clip);
+    if (!clip || clip.camera === 'side') return;
+    const a = Math.max(0, +k.in), b = Math.min(clip.duration, +k.out);
+    if (!(b - a >= 0.3)) return;
+    const words = ((transcripts[clip.id] || {}).words || []).filter(w => w.end > a && w.start < b);
+    let ranges = [{ start: a, end: b }];
+    if (c.removePauses !== false && words.length) {
+      ranges = [];
+      let cur = { start: Math.max(a, words[0].start - pad), end: Math.min(b, words[0].end + pad) };
+      for (const w of words.slice(1)) {
+        if (w.start - cur.end > minPause - pad) { ranges.push(cur); cur = { start: Math.max(a, w.start - pad), end: Math.min(b, w.end + pad) }; }
+        else cur.end = Math.min(b, w.end + pad);
+      }
+      ranges.push(cur);
+      // the first and last words keep the take's own edges if Claude left room
+      ranges[0].start = Math.max(a, Math.min(ranges[0].start, words[0].start - pad));
+    }
+    for (const r of ranges) if (r.end - r.start >= 0.25) segs.push({ clip: clip.id, in: round(r.start), out: round(r.end), take });
+  });
+  if (!segs.length) throw new Error('Claude picked no usable takes.');
+  return segs;
+}
+
+module.exports = { takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };

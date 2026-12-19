@@ -14,6 +14,7 @@ const { Builder, gradeStill, pieces } = require('../src/core/build');
 const { Library } = require('../src/core/library');
 const transcript = require('../src/core/transcript');
 const musicfeat = require('../src/core/musicfeat');
+const multicam = require('../src/core/multicam');
 
 const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
 
@@ -205,6 +206,47 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   near(cp[1].at, 1.5, 0.05, 'cue moved with its words after a cut');
   edit.undo(p);
   near(edit.cuePlacements(p)[1].at, 2, 0.05, 'undo restores');
+
+  // ---- two cameras + retakes: line up by sound, keep the picked takes, switch angle at cuts ----
+  const mcDir = path.join(tmp, 'mc'), mcFoot = path.join(mcDir, 'footage');
+  fs.mkdirSync(path.join(mcFoot, 'A-front'), { recursive: true }); fs.mkdirSync(path.join(mcFoot, 'B-side'), { recursive: true });
+  const speech = "aevalsrc='0.6*sin(2*PI*180*t)*gt(sin(2*PI*1.3*t)+sin(2*PI*0.37*t)+0.6*sin(2*PI*2.9*t)+0.5*sin(2*PI*0.071*t*t),0.5)':s=48000:d=24";
+  const full = path.join(tmp, 'speech.wav');
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', speech, full]);
+  // front camera: rolls from 2.5 s of the "room" timeline; side camera from 0 (so side = front + 2.5 s), quieter and noisy
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=20', '-ss', '2.5', '-i', full, '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-t', '20', path.join(mcFoot, 'A-front', 'C0001.MP4')]);
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=red:s=1280x720:r=30:d=23', '-i', full, '-f', 'lavfi', '-i', 'anoisesrc=a=0.02:d=23', '-filter_complex', '[1]volume=0.25[q];[q][2]amix=inputs=2:duration=first[a]', '-map', '0:v', '-map', '[a]', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-t', '23', path.join(mcFoot, 'B-side', 'C0001.MP4')]);
+  let { project: mp } = project.create(mcDir, 'Two cameras');
+  mp.footageFolder = mcFoot;
+  await edit.scanFootage(mp);
+  await multicam.detectCameras(mp);
+  assert.deepStrictEqual(mp.cameras, { 'A-front': 'main', 'B-side': 'side' }, 'louder camera is main: ' + JSON.stringify(mp.cameras));
+  const syncR = await multicam.sync(mcDir, mp);
+  const front = mp.clips.find(c => c.camera === 'main');
+  assert.strictEqual(syncR.synced, 1, 'front clip lined up');
+  near(front.alt[0].offset, 2.5, 0.03, 'side camera offset');
+  // what Claude would pick: two takes of the same clip with a flub between them
+  const words = [];
+  for (let t = 0.5; t < 19; t += 0.6) words.push({ w: 'w', start: +t.toFixed(2), end: +(t + 0.4).toFixed(2) });
+  const tr2 = { [front.id]: { words } };
+  mp.segments = edit.takesToSegments(mp, [{ clip: front.id, in: 0.4, out: 6 }, { clip: front.id, in: 11, out: 17 }, { clip: 'nope', in: 0, out: 1 }], tr2);
+  assert.strictEqual(new Set(mp.segments.map(x => x.take)).size, 2, 'two takes kept, unknown clip dropped');
+  multicam.autoAngles(mp);
+  const sideSeg = mp.segments.findIndex(x => x.angle === 'side');
+  assert(sideSeg > 0 && mp.segments[sideSeg].take === 1, 'switches to the side angle at the cut between takes: ' + JSON.stringify(mp.segments));
+  project.save(mcDir, mp);
+  const mcPrev = await new Builder(mcDir, mp).build('preview', path.join(mcDir, '.iapyx', 'preview.mp4'));
+  near((await media.probe(mcPrev.file)).duration, edit.totalLength(mp), 0.3, 'two-camera preview length');
+  // the side segment's picture is the red side camera
+  let at = 0; for (let i = 0; i < sideSeg; i++) at += edit.segLen(mp.segments[i]);
+  const { out: px } = await media.run(media.ffmpegPath(), ['-v', 'error', '-ss', (at + 0.2).toFixed(2), '-i', mcPrev.file, '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { binary: true });
+  assert(px[0] > 150 && px[1] < 90, 'side angle shows the side camera: ' + [...px]);
+  const { out: px0 } = await media.run(media.ffmpegPath(), ['-v', 'error', '-ss', '0.5', '-i', mcPrev.file, '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { binary: true });
+  assert(!(px0[0] > 150 && px0[1] < 90), 'starts on the front camera');
+  // a revision keeps angles only where the side camera covers
+  front.alt[0].to = 18;  // pretend the side camera stopped at 18 s
+  const ve = edit.validateEdit(mp, { segments: [{ clip: front.id, in: 1, out: 3, angle: 'side' }, { clip: front.id, in: 19, out: 19.9, angle: 'side' }] });
+  assert.strictEqual(ve.segments[0].angle, 'side'); assert.strictEqual(ve.segments[1].angle, undefined, 'no side angle past its coverage');
 
   console.log('All pipeline tests passed.');
   fs.rmSync(tmp, { recursive: true, force: true });
