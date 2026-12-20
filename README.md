@@ -2,22 +2,23 @@
 
 # Iapyx Create
 
-A free, open-source desktop studio that takes one video from idea to upload, with AI helping at every step and **running on your own GPU by default**.
+A free, open-source desktop app for **simple talking-head videos**. Write the title and script, film yourself, drop the footage folder and your music in, and it puts the video together. Then grade the color, watch it, leave notes at timestamps, and let Claude revise the edit from your notes. Render, and archive everything when you're done.
 
-It follows the way a creator actually works:
+| # | Page | What you do |
+|---|------|-------------|
+| 1 | **Title & thumbnail** | Working title (Claude can suggest some from your script), notes, thumbnail framing: import an image, drag to move, scroll to zoom, export at YouTube's 3840×2160 (Shorts 2160×3840) |
+| 2 | **Script** | Write it, see the word count and time on camera, get honest notes from Claude before you film |
+| 3 | **Footage & music** | Pick the folder you filmed into and add your music files. **Put it together** cuts out the pauses (jump cuts), joins the clips in recording order, and lays the music under your voice, dipping it while you talk |
+| 4 | **Color** | Looks (Warm, Cool, Punchy, Film, Moody, Bright, Black & white) and sliders for exposure, contrast, saturation, warmth, tint, shadows, highlights and vignette, with a before/after frame. Optional .cube LUT |
+| 5 | **Layer 1: Main** | The talking and the music: trim each part by 0.1 s, remove parts, **Ums and uhs**: lists each one with the words around it so you can play it and tick which to cut, pick and match music |
+| 6 | **Layer 2: Angles** | Which camera shows each part; redo the angles automatically (cameras lined up by sound) |
+| 7 | **Layer 3: Footage** | B-roll from your footage library over what you say (whole video or just the part you're on), and inserts: full-screen photos/clips after the talking over one of your songs |
+| 8 | **Layer 4: Touches** | Per-part transitions (fade from black, dip to black, white flash) and punch-in zooms, by hand or suggested by Claude |
+| 9 | **Final review** | Watch it all. Every layer page has notes (**N** to add one, **I**/**O** to mark a stretch, **X** to cut) and **Revise** changes only that layer; notes here can change anything. Undo on every page |
+| 10 | **Render** | YouTube 1080p, YouTube 4K, or vertical 1080×1920. Optional fundraiser end card with a QR code |
+| 11 | **Archive** | Copies the footage folder to the archive drive's footage folder (e.g. `E:\0 - Footage\<shoot>`) and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
 
-| # | Stage | What you do | AI that helps (local by default) |
-|---|-------|-------------|------------------|
-| 1 | **Title & thumbnail** | Working title, brief, thumbnail framing (drag to move, scroll to zoom, export at YouTube's 3840×2160 or Shorts 2160×3840) | Title and thumbnail ideas, Z-Image thumbnails |
-| 2 | **Script** | Write the story; word count and read time | Outline, hooks, tighten, honest notes, shot list |
-| 3 | **Music** | Score my script: music matched to the script's mood and length; reference songs by link, file or humming; playlist that keeps playing while you work | Script → music prompt; ACE-Step 1.5 or Stable Audio 3 |
-| 4 | **Shot list & footage** | Film what's missing; link shoot folders from your drives | — |
-| 5 | **Voiceover** | Record takes against a scrolling teleprompter | Transcription for captions |
-| 6 | **AI footage** | Turn script beats into b-roll, or animate old photos | Scene prompts; Wan 2.2 |
-| 7 | **Edit** | Library with ratings and notes, I/O marking, timeline of clips, photos (Ken Burns), title cards, overlays (text, lower thirds, subscribe button, popup images), music and voice tracks | Silence cutting, transcripts, Claude Code can edit the timeline |
-| 8 | **Premiere & feedback** | Fast draft render, watch with family, timestamped notes | Notes → edit plan |
-| 9 | **Render & publish** | Final render per platform, captions, fundraiser/charity card with QR, description with chapters | Description draft |
-| 10 | **Wrap-up** | Log footage used, copy to your master drive, back up, mark posted | — |
+Plus a **Footage library** (shared by all projects): every video in your footage folders, described by Claude from a few frames, searchable, and used to find b-roll.
 
 Your footage is never moved, renamed or deleted. Projects only store paths to it.
 
@@ -30,87 +31,67 @@ Your footage is never moved, renamed or deleted. Projects only store paths to it
    npm install
    npm start
    ```
-3. The first launch opens **AI setup**. It detects your GPU, picks a model for each job, and **Install local AI** sets everything up.
+3. Install [Claude Code](https://claude.com/claude-code), run `claude` once in a terminal and sign in with your Claude account. Then open **Setup**, press **Test**, and check the drive letters.
 
-ffmpeg comes bundled. If `npm start` says Electron isn't installed, run `node node_modules/electron/install.js` once. To build an installer: `npm run dist` (creates `dist/Iapyx Create Setup.exe`).
+ffmpeg comes bundled. If `npm start` says Electron isn't installed, run `node node_modules/electron/install.js` once. To build an installer: `npm run dist`.
 
-## Local AI: one click, nothing else to install
+## Claude
 
-Open **AI setup** and click **Install local AI**. The app downloads, into its own folder only:
+The app runs Claude through Claude Code on your PC (`claude -p`, no tools, structured JSON answers), so it uses your Claude subscription (Pro or Max) rather than API credits. Big jobs count toward your plan's usage limits. It's used for these things:
 
-- [uv](https://github.com/astral-sh/uv) (a single-file Python manager) and a private Python 3.12. Your system Python, if any, is never touched.
-- PyTorch with CUDA 12.8 (supports RTX 50-series) plus the AI libraries, about 6 GB once. They go straight into that private Python, with no virtual environments. On Windows it uses the signed python.org build, so the base install passes Smart App Control. Some library files (PyTorch, NumPy) are unsigned; if Smart App Control blocks them, the app says so and you can use the cloud options or turn Smart App Control off.
+- **Clean up retakes and flubs** (Footage & music, on by default): your clips are transcribed (ElevenLabs), and Claude keeps the best take of each part, dropping stumbles, restarts, repeats and chatter, so it plays as one smooth take. It follows your script if there is one, otherwise the order you filmed in. Pauses inside the kept takes are cut from the word timings.
+- **Two cameras**: put each camera's clips in its own subfolder of the footage folder. The app picks the camera with the loudest voice as the main one (you can change it), lines the other camera up with it by matching their sound, and switches the picture to the other angle at cuts, so jumps between takes don't show. Sound always comes from the main camera. Notes can ask for the other angle anywhere.
+- **Match music to the video**: Claude can't hear audio, so the app first measures each song on your computer: energy second by second, tempo, how bright it sounds, and its quiet, building, peak and outro sections (cached in `.iapyx/music`). Claude gets those song shapes plus what you say (the transcript), 12 frames from the cut and the b-roll, and places cues: a song, where to start inside it, when it plays in the video, its level and fades. Quiet parts go under heavy moments, builds under turning points, peaks on the big lines, and the video can end on a song's real ending. Cues are tied to your words, so they move with the edit. Notes can change them ("different song here"), and **Songs in order** goes back to the simple playlist.
+- **Revise from notes**: Claude gets your open notes (with where each one falls in the edit and in the source clip), the current edit, color and music settings, and your script for context. It sends back a complete new edit, which the app checks before using it. Each note gets a short reply saying what was done, or why it couldn't be (Claude can't see the picture or hear the audio, so it works from your notes and the timing).
+- **Title ideas** from your script and notes.
+- **Script notes** before you film.
 
-Each model then downloads the first time you use it (or press **Download now**). The app runs everything itself: [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5)'s music server, and `scripts/worker.py` for images, video, writing and captions, keeping one model in GPU memory at a time.
+The default model is Claude Opus 5.5; you can pick Sonnet 5.5 or Haiku 5.5 in Setup, which use less of your limits.
 
-### Which model for which job
+- **Footage library**: Claude describes each clip from 4 small frames, 6 clips per request, one request at a time, and at most 300 clips each time you press Describe (newest first), so a big archive doesn't burn through your limits in one go. If you hit the limit it stops and keeps what's done. Each clip is described once and the index is kept in the app's data folder.
+- **Find b-roll**: Claude reads what you say (with times) and the library's descriptions, and places cutaways that show what you're talking about. B-roll is tied to your words, so it moves with them when the edit changes.
 
-Picked automatically from your GPU. Every one allows commercial use of what it makes.
+**Transcription** uses ElevenLabs Scribe with your ElevenLabs key (about $0.20 per hour of audio). Each talking-head clip is transcribed once and saved in the project's `transcripts` folder.
 
-| Job | Model | License | Download | GPU |
-|---|---|---|---|---|
-| Music | ACE-Step 1.5 XL Turbo (or Turbo on smaller cards) | MIT | ~19 GB (~10 GB) | 20 GB+ (4 GB+) |
-| Images | Z-Image Turbo | Apache 2.0 | ~21 GB | 12 GB+ |
-| Video | Wan 2.2 TI2V 5B, 720p 24 fps, text or photo to video | Apache 2.0 | ~25 GB | 16 GB+ |
-| Writing | Qwen3 8B / 4B / 1.7B | Apache 2.0 | 16 / 8 / 3 GB | 18 / 9 GB / CPU |
-| Captions | Whisper large-v3 (faster-whisper) | MIT | ~3 GB | 5 GB+ or CPU |
-
-**Is the music really free to use?** ACE-Step is MIT licensed and puts no claim on what it generates. Each track is generated new from your prompt, so it's yours to use in monetized videos. Like any generator, it can't promise a track never resembles an existing song; reference songs are only used to write a text prompt, never fed to the model.
-
-### Cloud (optional)
-
-Off by default. Pick a cloud backend per job in AI setup and add a key:
-
-- **ElevenLabs Music**: cleared for commercial use on paid plans.
-- **Replicate**: any hosted image or video model (model names editable in `settings.json`).
-- **Luma Dream Machine**: video.
-
-Keys stay on your PC in the app's settings file.
-
-## The assistant
-
-The right-hand pane talks to either:
-
-- **Local model** (Qwen3, in the app): private, free, sees your brief and script.
-- **Claude Code**: uses your Claude subscription through the `claude` CLI, no API key. It runs inside the project folder and can edit `project.json`, so you can ask it to build a rough cut from the transcripts, move clips, or add overlays. Install from [claude.com/claude-code](https://claude.com/claude-code) and run `claude` once to log in.
+Everything else (putting it together, color, preview, render, archive) runs on your PC with no AI.
 
 ## Project folders
 
-A project is a normal folder you can open in Explorer or Git:
-
 ```
 For Dad/
-  project.json     timeline, overlays, music and voice tracks, fundraiser card, export format
-  library.json     every clip/photo/audio file found in the linked shoot folders
-  brief.md  script.md  shotlist.md  feedback.md  description.md
-  CLAUDE.md        explains the format to Claude Code
-  assets/          music, thumbnails, generated video, voiceover, popup images
-  exports/         finished renders
-  .iapyx/          thumbnails, preview copies, transcripts, render scratch
+  project.json     title, thumbnail framing, footage folder, clips, music, the edit,
+                   color, review notes, fundraiser card, render format
+  script.md  brief.md  description.md
+  assets/music        your music (copied in; originals untouched)
+  assets/thumbnails   thumbnail images
+  exports/            finished videos and thumbnails
+  shoots.txt          which footage folders this video used (written by Archive)
+  archive-log.txt     what Archive copied and where
+  .iapyx/             preview and render cache (safe to delete; Archive has a button)
 ```
 
-Paths inside `project.json` can be absolute (footage on `D:\Footage\…`) or relative to the project (`assets\music\track.mp3`). The full schema is in [`src/core/project-claude.md`](src/core/project-claude.md).
+The edit is a list of segments `{clip, in, out}`. Projects made with the older 10-stage version open fine: the title, thumbnail, script, fundraiser card and music come across.
 
-## How rendering works
+## How it renders
 
-`src/core/render.js` renders each timeline part to a normalized segment (size, frame rate, 48 kHz stereo), joins them, then does one final pass for overlays, captions, music ducked under speech, and loudness normalization (-14 LUFS for YouTube). All text is drawn with libass using the bundled Space Grotesk font, so it looks the same on every machine.
+Each segment is encoded once (graded, scaled, constant frame rate) and cached by its content, so a revision only re-encodes the parts that changed. Segments are joined without re-encoding, then one pass mixes the music (Claude's cues if you matched music, otherwise the playlist looped to cover the video; ducked under speech, muted where notes asked, faded) and normalizes loudness to -14 LUFS. The preview uses the same steps at 720p, so what you review is what you get.
 
 ## Development
 
 ```
-npm test        # renders a test video from generated media and checks the result
+npm test        # builds, revises, renders and archives a test video from generated media
 npm start
 ```
 
-Code map: `src/main` (Electron main process and IPC), `src/core` (projects, media, render, AI routing), `src/core/runtime` (the managed Python runtime), `src/renderer` (UI, plain JS, no build step), `scripts/worker.py` (local models).
+Code map: `src/main` (Electron main process and IPC), `src/core` (`edit.js` the edit model, `build.js` preview/render, `grade.js` color, `claude.js` the Claude Code bridge, `archive.js`), `src/renderer` (UI, plain JS, no build step).
 
 ## License
 
-MIT. Bundled fonts (Inter, Space Grotesk) are under the SIL Open Font License. Models you download keep their own licenses.
+MIT. Bundled fonts (Inter, Space Grotesk) are under the SIL Open Font License.
 
 ## Troubleshooting
 
-- **A clip won't preview** (common with 4K HEVC from mirrorless cameras): click *Make preview copy* in Edit. Renders always use the original file.
-- **Render says a filter is missing**: set `ffmpegPath` in `settings.json` (AI setup shows its folder) to a full ffmpeg build, e.g. from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/).
-- **Local AI install failed**: click Install again; it resumes. Downloads go to the app's folder (AI setup › Open models folder), so check that drive has ~80 GB free if you want every model.
-- **Claude Code not found**: install it, run `claude` once in a terminal to log in, or set the full path in AI setup.
+- **"Footage not found"**: the drive with the footage isn't plugged in, or the folder was renamed. Pick it again on Footage & music.
+- **Pauses cut too much or too little**: on Footage & music, raise or lower *Cut pauses longer than*, or set *Silence level* lower (e.g. -45) if quiet words get cut. Then put it together again (Undo brings the old edit back).
+- **Claude Code is not signed in / not found**: open a terminal, run `claude`, sign in, then press Test in Setup.
+- **Usage limit reached**: wait for your plan's limit to reset, then press the button again. Nothing is lost.

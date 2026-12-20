@@ -31,15 +31,17 @@ function kindOf(file) {
 }
 
 // Run a process, collect output. onStderr gets each chunk (used for progress).
-function run(bin, args, { cwd, onStderr, input, onSpawn } = {}) {
+// binary: stdout is returned as a Buffer (e.g. an image piped out of ffmpeg).
+function run(bin, args, { cwd, onStderr, input, onSpawn, binary } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(bin, args, { cwd, windowsHide: true });
     if (onSpawn) onSpawn(p);
     let out = '', err = '';
-    p.stdout.on('data', d => { out += d; });
+    const chunks = [];
+    p.stdout.on('data', d => { if (binary) chunks.push(d); else out += d; });
     p.stderr.on('data', d => { err += d; if (onStderr) onStderr(String(d)); });
     p.on('error', reject);
-    p.on('close', code => code === 0 ? resolve({ out, err }) : reject(new Error(`${path.basename(bin)} exited ${code}: ${err.slice(-1500)}`)));
+    p.on('close', code => code === 0 ? resolve({ out: binary ? Buffer.concat(chunks) : out, err }) : reject(new Error(`${path.basename(bin)} exited ${code}: ${err.slice(-1500)}`)));
     if (input) { p.stdin.write(input); }
     p.stdin.end();
   });

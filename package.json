@@ -1,14 +1,14 @@
 {
   "name": "iapyx-create",
   "productName": "Iapyx Create",
-  "version": "0.1.0",
-  "description": "Free, open-source desktop studio for making videos with AI: organize footage, write the script, cut, add animated overlays, generate music and video, with Claude as your co-editor.",
+  "version": "0.2.0",
+  "description": "Free, open-source desktop app for simple talking-head videos: title and thumbnail, script, then drop in your footage folder and music and it puts the video together. Color grade, review with timestamped notes, revise with Claude, render, and archive.",
   "main": "src/main/main.js",
   "license": "MIT",
   "author": "Michael Joseph",
   "scripts": {
     "start": "electron .",
-    "test": "node test/render.test.js",
+    "test": "node test/pipeline.test.js",
     "dist": "electron-builder --win --x64",
     "dist:mac": "electron-builder --mac",
     "dist:linux": "electron-builder --linux",
@@ -28,15 +28,13 @@
     "productName": "Iapyx Create",
     "files": [
       "src/**/*",
-      "scripts/**/*",
       "assets/**/*",
       "package.json"
     ],
     "asarUnpack": [
       "assets/fonts/**",
       "node_modules/ffmpeg-static/**",
-      "node_modules/ffprobe-static/**",
-      "scripts/**"
+      "node_modules/ffprobe-static/**"
     ],
     "win": {
       "target": "nsis"

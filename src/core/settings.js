@@ -1,33 +1,20 @@
-// App-wide settings (API keys, tool paths, footage roots). Stored in the user's
+// App-wide settings (Claude model, ElevenLabs key, drives, tool paths). Stored in the user's
 // app-data folder, never inside a project, so keys don't end up in a repo or a share.
 const fs = require('fs');
 const path = require('path');
 
 const DEFAULTS = {
-  footageRoots: process.platform === 'win32' ? ['D:\\Footage', 'E:\\Footage'] : [],
+  footageRoots: process.platform === 'win32' ? ['D:\\0 - Footage', 'E:\\0 - Footage'] : [],
+  archiveRoot: process.platform === 'win32' ? 'E:\\' : '',   // archive drive: footage + _Master Backup
+  masterRoot: process.platform === 'win32' ? 'D:\\' : '',    // master SSD where projects live
   projectsRoot: '',
   ffmpegPath: '',        // empty = bundled ffmpeg-static
   ffprobePath: '',       // empty = bundled ffprobe-static
-  claudePath: 'claude',  // Claude Code CLI (optional assistant, uses your Claude subscription)
-  setupDone: false,
-  // Local-first AI. Each task picks a backend ('local' or a cloud id) and a model.
-  // Filled in from your GPU on first run; change any time in AI setup.
-  ai: {
-    write: { backend: 'local', model: 'Qwen/Qwen3-4B' },
-    transcribe: { backend: 'local', model: 'large-v3' },
-    music: { backend: 'local', model: 'acestep-v15-turbo', planner: true },
-    image: { backend: 'local', model: 'Tongyi-MAI/Z-Image-Turbo' },
-    video: { backend: 'local', model: 'Wan-AI/Wan2.2-TI2V-5B-Diffusers', fps: 24, steps: 40 }
-  },
-  keys: { replicate: '', elevenlabs: '', luma: '', huggingface: '' },
-  cloudModels: {
-    replicateImage: 'black-forest-labs/flux-schnell',
-    replicateVideo: 'wan-video/wan-2.2-t2v-fast',
-    elevenlabsMusic: 'music_v1',
-    lumaVideo: 'ray-2'
-  }
+  claude: { model: 'claude-opus-5-5', indexModel: 'claude-opus-5-5', cliPath: '' },  // runs through Claude Code (your subscription)
+  elevenlabs: { apiKey: '' }   // speech-to-text, for word timing (b-roll matching)
 };
 
+const MODELS_OK = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
 let file = null;
 let dir = null;
 let cache = null;
@@ -51,6 +38,18 @@ function get() {
   let saved = {};
   try { if (file && fs.existsSync(file)) saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* bad file: fall back to defaults */ }
   cache = deepMerge(DEFAULTS, saved);
+  // The older version's default footage folders (D:\Footage, E:\Footage) don't exist on
+  // the author's drives; the real ones are "0 - Footage". Swap them if they're missing.
+  if (Array.isArray(saved.footageRoots) && saved.footageRoots.join('|') === 'D:\\Footage|E:\\Footage' && !saved.footageRoots.some(r => fs.existsSync(r))) {
+    cache.footageRoots = DEFAULTS.footageRoots;
+  }
+  // Claude now runs on the subscription through Claude Code: forget any API key saved before
+  if (cache.claude && 'apiKey' in cache.claude) {
+    delete cache.claude.apiKey;
+    if (!MODELS_OK.includes(cache.claude.model)) cache.claude.model = DEFAULTS.claude.model;
+    if (!MODELS_OK.includes(cache.claude.indexModel)) cache.claude.indexModel = DEFAULTS.claude.indexModel;
+    try { fs.writeFileSync(file, JSON.stringify(cache, null, 2)); } catch { /* read-only: fine */ }
+  }
   return cache;
 }
 
