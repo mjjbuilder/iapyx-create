@@ -264,5 +264,5 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   assert.strictEqual(ve.segments[0].angle, 'side'); assert.strictEqual(ve.segments[1].angle, undefined, 'no side angle past its coverage');
 
   console.log('All pipeline tests passed.');
-  fs.rmSync(tmp, { recursive: true, force: true });
+  if (!process.env.KEEP_TMP) fs.rmSync(tmp, { recursive: true, force: true });
 })().catch(e => { console.error(e); process.exit(1); });

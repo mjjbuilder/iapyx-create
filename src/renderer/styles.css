@@ -114,3 +114,5 @@ table.setup { width: 100%; border-collapse: collapse; } table.setup td, table.se
 .scrub .mlane { position: absolute; top: 0; height: 6px; background: rgba(105,146,191,.95); border-radius: 2px; cursor: pointer; }
 .scrub .mlane.b { background: rgba(105,191,170,.95); }
 .scrub .blane { position: absolute; bottom: 0; height: 9px; background: rgba(161,124,171,.95); border-radius: 2px; cursor: pointer; }
+
+.item.off { opacity: .55; }

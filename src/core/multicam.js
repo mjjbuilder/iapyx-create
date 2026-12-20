@@ -32,23 +32,50 @@ async function meanVolume(file) {
   } catch { return -99; }
 }
 
-// Decide which group is the main camera (only fills in groups not decided yet).
-async function detectCameras(p) {
+// Decide which camera each clip came from.
+//  1. Clips in different subfolders (or with different filename prefixes) are different
+//     cameras; the group with the loudest voice is the main one.
+//  2. All in one folder: clips that recorded the same moment (their sound lines up) are
+//     the same take from two cameras; the louder one is main, the quieter the other angle.
+//  3. Anything you set by hand (p.clipCamera, per clip) wins.
+async function detectCameras(p, dir = null, { onProgress = () => {} } = {}) {
   const groups = {};
   for (const c of p.clips) (groups[groupOf(c)] = groups[groupOf(c)] || []).push(c);
   const keys = Object.keys(groups);
   p.cameras = Object.fromEntries(Object.entries(p.cameras || {}).filter(([k]) => keys.includes(k)));
+  const loud = new Map();
+  const vol = async c => { if (!loud.has(c.id)) loud.set(c.id, c.hasAudio ? await meanVolume(c.src) : -99); return loud.get(c.id); };
   if (keys.length < 2) { p.cameras = keys.length ? { [keys[0]]: 'main' } : {}; }
   else if (keys.some(k => !p.cameras[k]) || !keys.some(k => p.cameras[k] === 'main')) {
-    const loud = {};
-    for (const k of keys) {
-      const c = groups[k].find(x => x.hasAudio);
-      loud[k] = c ? await meanVolume(c.src) : -99;
-    }
-    const main = keys.find(k => p.cameras[k] === 'main') || keys.sort((a, b) => loud[b] - loud[a])[0];
+    const lv = {};
+    for (const k of keys) { const c = groups[k].find(x => x.hasAudio); lv[k] = c ? await vol(c) : -99; }
+    const main = keys.find(k => p.cameras[k] === 'main') || keys.sort((a, b) => lv[b] - lv[a])[0];
     for (const k of keys) p.cameras[k] = k === main ? 'main' : 'side';
   }
   for (const c of p.clips) c.camera = p.cameras[groupOf(c)] || 'main';
+  // one folder holding both cameras: pair up clips whose sound lines up
+  if (keys.length === 1 && dir && p.clips.length >= 2 && p.clips.length <= 40) {
+    const withAudio = p.clips.filter(c => c.hasAudio);
+    const env = new Map();
+    for (const [i, c] of withAudio.entries()) {
+      onProgress({ stage: `Checking which clips are the same moment from two cameras (${i + 1}/${withAudio.length})`, pct: i / withAudio.length });
+      env.set(c.id, await envelopeCached(dir, c));
+    }
+    const side = new Set();
+    for (let i = 0; i < withAudio.length; i++) for (let j = i + 1; j < withAudio.length; j++) {
+      const a = withAudio[i], b = withAudio[j];
+      if (side.has(a.id) || side.has(b.id)) continue;
+      const r = correlate(env.get(a.id), env.get(b.id));
+      if (!((r.score >= 5 && r.ratio >= 1.3) || r.score >= 9)) continue;
+      // overlap must be real: at least 20 s or half the shorter clip
+      const off = r.lag / RATE, ov = Math.min(a.duration, b.duration - off) - Math.max(0, -off);
+      if (ov < Math.min(20, Math.min(a.duration, b.duration) / 2)) continue;
+      const [va, vb] = [await vol(a), await vol(b)];
+      side.add(va >= vb ? b.id : a.id);
+    }
+    for (const c of p.clips) c.camera = side.has(c.id) ? 'side' : 'main';
+  }
+  for (const c of p.clips) { const set = (p.clipCamera || {})[c.id]; if (set === 'main' || set === 'side') c.camera = set; }
   return p.cameras;
 }
 

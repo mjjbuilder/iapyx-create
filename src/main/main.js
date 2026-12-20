@@ -136,7 +136,7 @@ handle('project:create', (dir, name) => { const r = project.create(dir, name); p
 handle('project:open', dir => { const r = project.open(dir); project.recents(recentsFile(), dir); return r; });
 // The UI sends only the top-level fields it changed, so it never overwrites work a
 // background job (put together, revise) saved in the meantime.
-const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll', 'musicPlan']);
+const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll', 'musicPlan', 'gradeSide', 'montage']);
 handle('project:patch', (dir, patch) => locked(dir, () => {
   const p = load(dir);
   for (const [k, v] of Object.entries(patch || {})) if (UI_FIELDS.has(k)) p[k] = v;
@@ -163,13 +163,13 @@ handle('footage:set', (dir, folder) => job('scan', progress => locked(dir, async
   const p = load(dir);
   p.footageFolder = folder;
   await edit.scanFootage(p, progress);
-  await multicam.detectCameras(p);
+  await multicam.detectCameras(p, dir, { onProgress: progress });
   return save(dir, p);
 })));
 handle('footage:rescan', dir => job('scan', progress => locked(dir, async () => {
   const p = load(dir);
   await edit.scanFootage(p, progress);
-  await multicam.detectCameras(p);
+  await multicam.detectCameras(p, dir, { onProgress: progress });
   return save(dir, p);
 })));
 handle('music:folder', (dir, folder) => job('scan', progress => locked(dir, async () => {
@@ -189,7 +189,7 @@ handle('edit:assemble', dir => job('assemble', async (progress, state) => {
   let p0 = await locked(dir, async () => {
     const p = load(dir);
     if (!p.clips.length) throw new Error('No videos in the footage folder yet.');
-    await multicam.detectCameras(p);
+    await multicam.detectCameras(p, dir, { onProgress: step(0, 0.05) });
     if (p.musicFolder && fs.existsSync(p.musicFolder)) await edit.scanMusic(p, p.musicFolder);
     return save(dir, p);
   });
@@ -228,8 +228,19 @@ handle('footage:camera', (dir, group, role) => locked(dir, async () => {
   p.cameras = p.cameras || {};
   if (role === 'main') for (const k of Object.keys(p.cameras)) p.cameras[k] = 'side';
   p.cameras[group] = role;
-  await multicam.detectCameras(p);
+  // a folder choice replaces per-clip choices inside that folder
+  for (const c of p.clips) if (multicam.groupOf(c) === group && p.clipCamera) delete p.clipCamera[c.id];
+  await multicam.detectCameras(p, dir);
   for (const c of p.clips) delete c.alt;  // lined up again on the next Put it together
+  return save(dir, p);
+}));
+// one clip: main camera or the other angle
+handle('footage:clipCamera', (dir, id, role) => locked(dir, async () => {
+  const p = load(dir);
+  p.clipCamera = { ...(p.clipCamera || {}), [id]: role };
+  const c = p.clips.find(x => x.id === id);
+  if (c) c.camera = role;
+  for (const x of p.clips) delete x.alt;
   return save(dir, p);
 }));
 handle('footage:groups', dir => { const p = load(dir); const g = {}; for (const c of p.clips) { const k = multicam.groupOf(c); g[k] = g[k] || { group: k, clips: 0, seconds: 0, role: (p.cameras || {})[k] || null }; g[k].clips++; g[k].seconds += c.duration || 0; } return Object.values(g); });
@@ -249,9 +260,15 @@ async function preview(dir, p, progress, state, offset = 0) {
 }
 handle('preview:build', dir => job('preview', (progress, state) => preview(dir, load(dir), progress, state)));
 
-handle('grade:still', (dir, at, g, which) => {
+handle('grade:still', (dir, at, g, which, cam) => {
   const p = load(dir);
-  const where = edit.locate(p, at || 0) || { clip: p.clips[0], sourceTime: 1 };
+  let where = edit.locate(p, at || 0) || { clip: p.clips[0], sourceTime: 1 };
+  if (cam === 'side') {
+    // the other camera at the same moment, or the middle of its first clip
+    const sf = where.clip && multicam.sideFor(p, where.clip.id, where.sourceTime, where.sourceTime);
+    const side = multicam.sideClips(p)[0];
+    where = sf ? { clip: sf.clip, sourceTime: where.sourceTime + sf.offset } : { clip: side, sourceTime: side ? side.duration / 2 : 1 };
+  }
   const out = path.join(dir, '.iapyx', 'stills', `${which || 'after'}.jpg`);
   return gradeStill(dir, p, { clip: where.clip && where.clip.id, time: where.sourceTime }, g, out).then(f => ({ file: f, t: Date.now() }));
 });
@@ -264,6 +281,48 @@ handle('edit:cut', (dir, t0, t1) => locked(dir, () => {
   edit.cutRange(p, t0, t1);
   p.revision++;
   return save(dir, p);
+}));
+// Fine-tune one part by hand: nudge its start or end, switch camera, or remove it.
+handle('edit:segment', (dir, i, ch) => locked(dir, () => {
+  const p = load(dir);
+  const sg = p.segments[i];
+  if (!sg) throw new Error('That part of the edit no longer exists.');
+  const clip = p.clips.find(c => c.id === sg.clip);
+  const label = `Fine-tune part ${i + 1}`;
+  const last = (p.history || []).at(-1);
+  if (!last || last.label !== label || Date.now() - Date.parse(last.at) > 120e3) edit.snapshot(p, label);
+  if (ch.remove) {
+    if (p.segments.length < 2) throw new Error("That's the only part left.");
+    p.segments.splice(i, 1);
+  } else {
+    const nin = edit.round(Math.max(0, sg.in + (+ch.dIn || 0))), nout = edit.round(Math.min(clip ? clip.duration : sg.out, sg.out + (+ch.dOut || 0)));
+    if (nout - nin < 0.2) throw new Error('That would make the part too short.');
+    sg.in = nin; sg.out = nout;
+    if (ch.angle === 'side') {
+      if (!multicam.sideFor(p, sg.clip, sg.in, sg.out)) throw new Error("The other camera didn't record this part (or isn't lined up yet: press Find the other angle).");
+      sg.angle = 'side';
+    } else if (ch.angle === 'main') delete sg.angle;
+    if (sg.angle === 'side' && !multicam.sideFor(p, sg.clip, sg.in, sg.out)) delete sg.angle;
+  }
+  p.revision++;
+  return save(dir, p);
+}));
+// Find the other camera, line it up, and switch angles at the cuts of the current edit.
+handle('edit:angles', dir => job('assemble', async (progress, state) => {
+  const p0 = await locked(dir, async () => { const p = load(dir); await multicam.detectCameras(p, dir, { onProgress: progress }); return save(dir, p); });
+  if (!multicam.sideClips(p0).length) throw new Error('Only one camera found. If you filmed with two, set the second camera\'s clips to "Other angle" on the Footage & music page.');
+  const r = await multicam.sync(dir, p0, { onProgress: x => progress({ stage: x.stage, pct: (x.pct || 0) * 0.3 }), isCancelled: () => state.cancelled });
+  const p = await locked(dir, async () => {
+    const p = load(dir);
+    for (const c of p.clips) { const x = p0.clips.find(y => y.id === c.id); if (x) { c.camera = x.camera; if (x.alt) c.alt = x.alt; else delete c.alt; } }
+    edit.snapshot(p, 'Before switching camera angles');
+    multicam.autoAngles(p);
+    p.revision++;
+    const side = p.segments.filter(x => x.angle === 'side').length;
+    p.lastRevision = { at: new Date().toISOString(), revision: p.revision, summary: r.synced ? `Lined up the other camera with ${r.synced} of ${r.mains} main clips; ${side} part${side === 1 ? '' : 's'} now use the other angle.` : 'Could not line up the other camera with the main one by their sound.' };
+    return save(dir, p);
+  });
+  return preview(dir, p, progress, state, 0.3);
 }));
 handle('edit:undo', dir => locked(dir, () => { const p = load(dir); edit.undo(p); return save(dir, p); }));
 
@@ -360,7 +419,7 @@ handle('broll:find', (dir, request) => job('broll', async (progress, state) => {
 const absIn = (dir, f) => path.isAbsolute(f) ? f : path.join(dir, f);
 async function trackProfiles(dir, p, progress = () => {}) {
   const out = [];
-  const music = (p.music || []).filter(m => fs.existsSync(absIn(dir, m.src)));
+  const music = (p.music || []).filter(m => !m.skip && fs.existsSync(absIn(dir, m.src)));
   for (const [i, m] of music.entries()) {
     progress({ stage: `Listening to ${m.name} (${i + 1} of ${music.length})…` });
     const a = await musicfeat.analyzeCached(dir, absIn(dir, m.src));
@@ -393,7 +452,7 @@ handle('music:score', (dir, request) => job('score', async (progress, state) => 
   const s = settings.get();
   let p0 = load(dir);
   if (!p0.segments.length) throw new Error('Put the video together first.');
-  if (!(p0.music || []).length) throw new Error('Add your music on the Footage & music page first.');
+  if (!(p0.music || []).some(m => !m.skip)) throw new Error('Tick at least one song on the Footage & music page first.');
   const tracks = await trackProfiles(dir, p0, x => progress({ ...x, pct: 0.05 }));
   if (state.cancelled) throw new Error('Cancelled');
   let tr = transcript.load(dir, p0);
@@ -426,6 +485,23 @@ handle('music:clear', dir => locked(dir, () => {
   edit.snapshot(p, 'Before going back to songs in order');
   p.musicPlan = [];
   p.revision++;
+  return save(dir, p);
+}));
+// ---- photo montage: which photos ----
+handle('montage:photos', (dir, opts) => locked(dir, async () => {
+  const p = load(dir);
+  const m = p.montage = { ...(p.montage || {}), ...(opts || {}) };
+  let photos = [];
+  if (m.source === 'library') {
+    const words = String(m.query || '').toLowerCase().split(/\s+/).filter(Boolean);
+    photos = lib.catalog().filter(c => c.photo && words.every(w => (c.desc + ' ' + (c.tags || []).join(' ') + ' ' + c.date + ' ' + c.path).toLowerCase().includes(w)))
+      .sort((a, b) => String(a.date).localeCompare(String(b.date))).slice(0, 300).map(c => c.path);
+  } else {
+    if (!m.folder || !fs.existsSync(m.folder)) throw new Error('Pick the folder with the photos first.');
+    photos = media.walk(m.folder).filter(f => media.kindOf(f) === 'image' && !/\.heic$/i.test(f) && !path.basename(f).startsWith('._'))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+  }
+  m.photos = photos;
   return save(dir, p);
 }));
 handle('broll:remove', (dir, id) => locked(dir, () => {

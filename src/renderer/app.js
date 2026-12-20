@@ -349,8 +349,10 @@ VIEWS.footage = async el => {
     <div class="card"><h3>Footage folder</h3>
       <div class="row"><input id="f-path" style="flex:1" placeholder="Paste a folder path, or press Browse" value="${esc(p.footageFolder || '')}">
         <button class="ghost" id="f-pick">Browse</button><button class="ghost" id="f-use">${p.footageFolder ? 'Rescan' : 'Use'}</button></div>
-      <p class="small muted">Every video in the folder (and its subfolders) is used, in filename order, which is the order your camera recorded them. With two cameras, give each its own subfolder.</p>
-      <div class="list" style="max-height:340px;overflow:auto">${p.clips.map(c => `<div class="item"><span class="grow">${esc(c.name)}</span><span class="small muted">${clock(c.duration)} · ${c.width}×${c.height}${c.hasAudio ? '' : ' · no sound'}</span></div>`).join('')}</div>
+      <p class="small muted">Every video in the folder (and its subfolders) is used, in filename order, which is the order your camera recorded them.</p>
+      <div class="list" style="max-height:340px;overflow:auto">${p.clips.map(c => `<div class="item"><span class="grow">${esc(c.name)}<div class="small muted">${clock(c.duration)} · ${c.width}×${c.height}${c.hasAudio ? '' : ' · no sound'}</div></span>
+        ${p.clips.length > 1 ? `<select data-clipcam="${c.id}" title="Which camera this clip is from"><option value="main" ${c.camera !== 'side' ? 'selected' : ''}>Main camera</option><option value="side" ${c.camera === 'side' ? 'selected' : ''}>Other angle</option></select>` : ''}</div>`).join('')}</div>
+      ${p.clips.length > 1 ? `<p class="small muted">${p.clips.some(c => c.camera === 'side') ? `${p.clips.filter(c => c.camera === 'side').length} clip(s) set as the other angle: the picture switches to them at cuts, with the main camera's sound.` : 'Filmed with two cameras? Set the second camera\'s clips to "Other angle". The app also spots them by their sound when you press Put it together.'}</p>` : ''}
       ${p.clips.length ? `<p class="small muted">${p.clips.length} clip${p.clips.length > 1 ? 's' : ''}, ${clock(len)} in total.</p>` : ''}
       <div id="f-cams"></div></div>
     <div class="card"><h3>Cutting</h3>
@@ -364,8 +366,11 @@ VIEWS.footage = async el => {
       </div></div>
   </div><div>
     <div class="card"><h3>Music</h3><p class="small muted">Point at a folder with your songs. The app listens to each one (energy, tempo, quiet and big parts) so Claude can match songs to moments on the Review page. Until then they play in order.</p>
-      <div class="list">${p.music.map((m, i) => `<div class="item"><span class="grow">${esc(m.name)}<div class="small muted" data-mfeel="${esc(m.src)}"></div></span><span class="small muted">${clock(m.duration)}</span>
-        <button class="ghost tiny" data-mplay="${i}">▶</button><button class="ghost tiny" data-mup="${i}" ${i ? '' : 'disabled'}>↑</button><button class="ghost tiny" data-mdel="${i}">Remove</button></div>`).join('')}</div>
+      ${p.music.length ? `<p class="small muted" style="margin:0 0 6px">Tick the songs to use. They play in this order (use ↑ ↓ to change it), or Claude places them when you Match music on the Review page.</p>` : ''}
+      <div class="list" style="max-height:360px;overflow:auto">${(() => { const used = p.music.filter(m => !m.skip), rest = p.music.filter(m => m.skip); return [...used, ...rest].map(m => { const i = p.music.indexOf(m), u = used.indexOf(m); return `<div class="item ${m.skip ? 'off' : ''}">
+        <input type="checkbox" data-muse="${i}" ${m.skip ? '' : 'checked'} title="Use this song">${!m.skip ? `<span class="pill">${u + 1}</span>` : ''}
+        <span class="grow">${esc(m.name)}<div class="small muted" data-mfeel="${esc(m.src)}"></div></span><span class="small muted">${clock(m.duration)}</span>
+        <button class="ghost tiny" data-mplay="${i}" title="Listen">▶</button>${!m.skip ? `<button class="ghost tiny" data-mmove="${i}:-1" ${u ? '' : 'disabled'} title="Play earlier">↑</button><button class="ghost tiny" data-mmove="${i}:1" ${u < used.length - 1 ? '' : 'disabled'} title="Play later">↓</button>` : ''}</div>`; }).join(''); })()}</div>
       <audio id="m-audio" controls style="width:100%;margin:6px 0;${p.music.length ? '' : 'display:none'}"></audio>
       <div class="row"><input id="m-path" style="flex:1" placeholder="Music folder: paste a path, or press Browse" value="${esc(p.musicFolder || '')}">
         <button class="ghost" id="m-pick">Browse</button><button class="ghost" id="m-use">${p.musicFolder ? 'Rescan' : 'Use'}</button></div>
@@ -374,6 +379,23 @@ VIEWS.footage = async el => {
       <label class="block"><span>Music level under your voice: <b id="m-vol">${p.musicMix.volume}</b></span><input type="range" min="0" max="60" step="1" data-p="musicMix.volume"></label>
       <label style="margin-top:8px"><input type="checkbox" data-p="musicMix.duck"> Dip the music while you talk</label>
       <div class="grid2" style="margin-top:8px"><label class="block">Fade in (s)<input type="number" min="0" step="0.5" data-p="musicMix.fadeIn"></label><label class="block">Fade out (s)<input type="number" min="0" step="0.5" data-p="musicMix.fadeOut"></label></div></div>
+    <div class="card"><h3>Photo montage</h3>
+      <label><input type="checkbox" id="pm-on" ${(p.montage || {}).enabled ? 'checked' : ''}> After I finish talking, play a song over a run of photos</label>
+      <div id="pm-body" style="${(p.montage || {}).enabled ? '' : 'display:none'}">
+        <div class="row" style="margin-top:8px;align-items:center"><span class="small">Photos from</span>
+          <select id="pm-src"><option value="folder" ${(p.montage || {}).source !== 'library' ? 'selected' : ''}>a folder</option><option value="library" ${(p.montage || {}).source === 'library' ? 'selected' : ''}>my footage library (search)</option></select></div>
+        <div class="row" id="pm-folderrow" style="margin-top:6px;${(p.montage || {}).source === 'library' ? 'display:none' : ''}"><input id="pm-folder" style="flex:1" placeholder="Folder with the photos" value="${esc((p.montage || {}).folder || '')}"><button class="ghost" id="pm-browse">Browse</button></div>
+        <div class="row" id="pm-queryrow" style="margin-top:6px;${(p.montage || {}).source === 'library' ? '' : 'display:none'}"><input id="pm-query" style="flex:1" placeholder="Search words, e.g. dad, family, fishing" value="${esc((p.montage || {}).query || '')}"></div>
+        <button class="ghost" id="pm-load" style="margin-top:6px">Load photos</button>
+        <div class="thumbs small" id="pm-thumbs" style="margin-top:8px;max-height:220px;overflow:auto"></div>
+        <div class="grid2" style="margin-top:8px">
+          <label class="block">Song<select id="pm-song"><option value="">No song</option>${p.music.map(m => `<option value="${esc(m.src)}" ${(p.montage || {}).song === m.src ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+          <label class="block">Start the song at (seconds)<input id="pm-in" type="number" min="0" step="1" value="${(p.montage || {}).songIn || 0}"></label>
+        </div>
+        <label style="margin-top:6px"><input type="checkbox" id="pm-fit" ${(p.montage || {}).fit !== false ? 'checked' : ''}> Spread the photos over the rest of the song</label>
+        <label class="block" id="pm-perrow" style="${(p.montage || {}).fit !== false ? 'display:none' : ''}">Seconds per photo<input id="pm-per" type="number" min="1" step="0.5" value="${(p.montage || {}).perPhoto || 3}"></label>
+        <p class="small muted" style="margin:6px 0 0">Each photo gets a slow push-in, and the song plays in full over them (fading out at the end). Songs come from your music list. Update the preview to see it.</p>
+      </div></div>
     <div class="card"><h3>Put it together</h3>
       <p class="small muted">${p.segments.length ? `Done before: ${p.segments.length} parts, ${clock(editLength(p))}. Doing it again starts the edit over from the footage (your notes stay, and Undo on the Review page brings the old edit back).` : 'Cuts the pauses, joins the clips, lays the music under it, and builds a preview you can watch.'}</p>
       <button id="f-go" ${!p.clips.length || busy ? 'disabled' : ''}>${busyKind('assemble') ? 'Working…' : p.segments.length ? 'Put it together again' : 'Put it together'}</button>
@@ -424,8 +446,37 @@ VIEWS.footage = async el => {
     }
   }).catch(() => {});
   $$('[data-mplay]', el).forEach(b => { b.onclick = () => { const a = $('#m-audio', el); a.src = api.fileUrl(abs(p.music[+b.dataset.mplay].src)); a.play(); }; });
-  $$('[data-mup]', el).forEach(b => { b.onclick = () => { const i = +b.dataset.mup; [p.music[i - 1], p.music[i]] = [p.music[i], p.music[i - 1]]; saveProject('music'); render(); }; });
-  $$('[data-mdel]', el).forEach(b => { b.onclick = () => { p.music.splice(+b.dataset.mdel, 1); saveProject('music'); render(); }; });
+  // ticked songs first, in play order; moving swaps with the neighbouring ticked song
+  const orderUsed = () => { p.music = [...p.music.filter(m => !m.skip), ...p.music.filter(m => m.skip)]; };
+  $$('[data-muse]', el).forEach(b => { b.onchange = () => { const m = p.music[+b.dataset.muse]; if (b.checked) delete m.skip; else m.skip = true;
+    // a newly ticked song goes to the end of the play order
+    if (b.checked) { p.music = [...p.music.filter(x => !x.skip && x !== m), m, ...p.music.filter(x => x.skip)]; } else orderUsed();
+    saveProject('music'); render(); }; });
+  $$('[data-mmove]', el).forEach(b => { b.onclick = () => { orderUsed(); const [i0, d] = b.dataset.mmove.split(':').map(Number); const m = p.music[i0] ? p.music[i0] : null;
+    const used = p.music.filter(x => !x.skip), u = used.indexOf(m), v = u + d; if (u < 0 || v < 0 || v >= used.length) return;
+    [used[u], used[v]] = [used[v], used[u]]; p.music = [...used, ...p.music.filter(x => x.skip)]; saveProject('music'); render(); }; });
+  // photo montage
+  const pm = () => (p.montage = p.montage || { enabled: false, source: 'folder', photos: [], fit: true, perPhoto: 3, songIn: 0 });
+  const showPhotos = () => {
+    const ph = pm().photos || [];
+    $('#pm-thumbs', el).innerHTML = ph.length ? `<div class="small muted" style="width:100%;margin-bottom:4px">${ph.length} photo${ph.length === 1 ? '' : 's'}, in this order. Click one to drop it.</div>` +
+      ph.slice(0, 200).map((f, i) => `<img src="${api.fileUrl(f)}" data-pmdrop="${i}" title="${esc(base(f))} (click to drop)" loading="lazy" style="width:72px;height:48px;object-fit:cover;border-radius:4px;cursor:pointer">`).join('') : '<span class="muted small">No photos loaded yet.</span>';
+    $$('[data-pmdrop]', el).forEach(im => { im.onclick = () => { pm().photos.splice(+im.dataset.pmdrop, 1); saveProject('montage'); showPhotos(); }; });
+  };
+  if ($('#pm-thumbs', el)) showPhotos();
+  $('#pm-on', el).onchange = e => { pm().enabled = e.target.checked; $('#pm-body', el).style.display = e.target.checked ? '' : 'none'; saveProject('montage'); };
+  $('#pm-src', el).onchange = e => { pm().source = e.target.value; saveProject('montage'); $('#pm-folderrow', el).style.display = e.target.value === 'library' ? 'none' : ''; $('#pm-queryrow', el).style.display = e.target.value === 'library' ? '' : 'none'; };
+  $('#pm-browse', el).onclick = async () => { const d = await call('dialog:folder', 'Folder with the photos', pm().folder || p.footageFolder); if (d) { $('#pm-folder', el).value = d; $('#pm-load', el).click(); } };
+  $('#pm-load', el).onclick = async () => {
+    await flushSave();
+    try { adopt(await call('montage:photos', S.dir, { source: $('#pm-src', el).value, folder: $('#pm-folder', el).value.trim().replace(/^"|"$/g, ''), query: $('#pm-query', el).value.trim() }));
+      toast(`${S.project.montage.photos.length} photos loaded`); render(); } catch (e) { toast(cleanErr(e), true); }
+  };
+  $('#pm-song', el).onchange = e => { pm().song = e.target.value; saveProject('montage'); };
+  $('#pm-in', el).onchange = e => { pm().songIn = Math.max(0, +e.target.value || 0); saveProject('montage'); };
+  $('#pm-fit', el).onchange = e => { pm().fit = e.target.checked; $('#pm-perrow', el).style.display = e.target.checked ? 'none' : ''; saveProject('montage'); };
+  $('#pm-per', el).onchange = e => { pm().perPhoto = Math.max(1, +e.target.value || 3); saveProject('montage'); };
+  $$('[data-clipcam]', el).forEach(sel => { sel.onchange = async () => { await flushSave(); adopt(await call('footage:clipCamera', S.dir, sel.dataset.clipcam, sel.value)); toast('Saved. Put it together again to use it.'); render(); }; });
   // cameras: with a second camera, cuts switch to it so jumps don't show
   call('footage:groups', S.dir).then(groups => {
     if (groups.length < 2 || S.stage !== 'footage') return;
@@ -449,8 +500,16 @@ VIEWS.color = async el => {
   const { presets, keys } = await call('grade:presets');
   const LABEL = { exposure: 'Exposure', contrast: 'Contrast', saturation: 'Saturation', warmth: 'Warmth', tint: 'Tint (green ↔ magenta)', shadows: 'Shadows', highlights: 'Highlights', vignette: 'Vignette' };
   S.colorAt = S.colorAt ?? Math.min(editLength(p) / 3, 10);
-  const g = p.grade = p.grade || {};
+  // with a second camera, each camera gets its own look (they rarely match out of the box)
+  const twoCams = p.clips.some(c => c.camera === 'side');
+  const cam = twoCams ? (S.colorCam || 'main') : 'main';
+  const gKey = cam === 'side' ? 'gradeSide' : 'grade';
+  if (cam === 'side' && !p.gradeSide) p.gradeSide = { ...(p.grade || {}) };
+  const g = p[gKey] = p[gKey] || {};
   el.innerHTML = head('Color', 'Pick a look, then fine-tune. The preview and the final render use exactly this.') + `
+  ${twoCams ? `<div class="card"><div class="row" style="align-items:center"><span>Grading:</span>
+    <button class="${cam === 'main' ? '' : 'ghost'} tiny" data-cam="main">Main camera</button><button class="${cam === 'side' ? '' : 'ghost'} tiny" data-cam="side">Other angle</button>
+    <span class="small muted" style="flex:1">Each camera has its own look, so you can make them match.</span>${cam === 'side' ? '<button class="ghost tiny" id="c-copy">Copy the main camera\'s look</button>' : ''}</div></div>` : ''}
   <div class="cols"><div>
     <div class="card"><div class="grid2"><div><h4>Before</h4><img id="c-before" style="width:100%;border-radius:8px;background:#000;aspect-ratio:16/9;object-fit:contain"></div>
       <div><h4>After</h4><img id="c-after" style="width:100%;border-radius:8px;background:#000;aspect-ratio:16/9;object-fit:contain"></div></div>
@@ -466,7 +525,7 @@ VIEWS.color = async el => {
   </div></div>${nextBtn('review', 'Review & revise')}`;
   let t = null, n = 0;
   const still = async which => {
-    const r = await call('grade:still', S.dir, S.colorAt, which === 'before' ? {} : p.grade, which);
+    const r = await call('grade:still', S.dir, S.colorAt, which === 'before' ? {} : p[gKey], which, cam);
     return api.fileUrl(r.file) + '?t=' + r.t;
   };
   const refresh = (both) => {
@@ -480,10 +539,12 @@ VIEWS.color = async el => {
     }, 120);
   };
   refresh(true);
-  const changed = () => { S.gradeChanged = true; saveProject('grade'); refresh(false); };
+  const changed = () => { S.gradeChanged = true; saveProject(gKey); refresh(false); };
+  $$('[data-cam]', el).forEach(b => { b.onclick = () => { S.colorCam = b.dataset.cam; render(); }; });
+  if ($('#c-copy', el)) $('#c-copy', el).onclick = () => { p.gradeSide = { ...(p.grade || {}) }; S.gradeChanged = true; saveProject('gradeSide'); render(); };
   $$('[data-g]', el).forEach(r => { r.oninput = () => { g[r.dataset.g] = +r.value; $(`[data-gv="${r.dataset.g}"]`, el).textContent = r.value; changed(); }; });
-  $$('[data-preset]', el).forEach(b => { b.onclick = () => { const lut = g.lut; p.grade = { ...presets[b.dataset.preset], ...(lut ? { lut } : {}) }; S.gradeChanged = true; saveProject('grade'); render(); }; });
-  $('#c-reset', el).onclick = () => { p.grade = g.lut ? { lut: g.lut } : {}; S.gradeChanged = true; saveProject('grade'); render(); };
+  $$('[data-preset]', el).forEach(b => { b.onclick = () => { const lut = g.lut; p[gKey] = { ...presets[b.dataset.preset], ...(lut ? { lut } : {}) }; S.gradeChanged = true; saveProject(gKey); render(); }; });
+  $('#c-reset', el).onclick = () => { p[gKey] = g.lut ? { lut: g.lut } : {}; S.gradeChanged = true; saveProject(gKey); render(); };
   $('#c-at', el).oninput = e => { S.colorAt = +e.target.value; $('#c-atl', el).textContent = clock(S.colorAt); refresh(true); };
   $('#c-lut', el).onclick = async () => { const f = await call('dialog:files', 'LUT file', ['lut']); if (f.length) { g.lut = f[0]; changed(); render(); } };
   if ($('#c-nolut', el)) $('#c-nolut', el).onclick = () => { delete g.lut; changed(); render(); };
@@ -503,6 +564,7 @@ VIEWS.review = async el => {
   const L = editLength(p);
   const open = p.notes.filter(n => n.resolvedIn == null);
   const working = busyKind('revise') || busyKind('preview') || busyKind('assemble') || busyKind('broll') || busyKind('score');
+  const twoCams = p.clips.some(c => c.camera === 'side');
   const notes = [...p.notes].sort((a, b) => a.t - b.t);
   el.innerHTML = head('Review & revise', 'Watch it, leave notes at the moments that need work, then let Claude revise.') + `
   <div class="cols"><div>
@@ -516,10 +578,18 @@ VIEWS.review = async el => {
     </div>
     <div class="row small muted" style="margin:4px 0 10px"><span id="r-time">0:00.0 / ${fmt(L)}</span><span style="flex:1"></span>
       <span><span class="kbd">N</span> note here <span class="kbd">I</span>/<span class="kbd">O</span> mark start/end <span class="kbd">X</span> cut marked part <span class="kbd">Space</span> play <span class="kbd">J</span>/<span class="kbd">L</span> 5 s</span></div>
+    <div class="card" id="r-part"></div>
     <div class="card"><div class="row top"><textarea id="r-note" rows="2" style="flex:1" placeholder="Note at the current time, e.g. cut this sentence, music too loud here, warmer"></textarea>
       <div style="display:flex;flex-direction:column;gap:6px"><button id="r-add">Add note at <span id="r-at">0:00.0</span></button><button class="ghost tiny" id="r-cut" disabled>Cut marked part</button></div></div>
       <p class="small muted" id="r-mark" style="margin:6px 0 0">Tip: press I and O to mark a stretch, then your note covers that stretch, or press X to cut it right away.</p></div>
   </div><div>
+    <div class="card"><h3>B-roll <span class="pill">${(p.broll || []).length}</span></h3>
+      <p class="small muted">Clips from your footage library that cover the talking head while you keep talking. Find b-roll fills the whole video; Add b-roll here (under the video) fills just the part you're on.</p>
+      <div class="list" id="r-broll" style="max-height:32vh;overflow:auto"></div>
+      <input id="r-bask" style="width:100%;margin:6px 0" placeholder="Optional: what you want, e.g. more drone footage, nothing in the first minute">
+      <button class="ghost" id="r-bfind" style="width:100%" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('broll') ? 'Finding b-roll…' : (p.broll || []).length ? 'Find more b-roll' : 'Find b-roll'}</button>
+      <p class="small muted" style="margin:6px 0 0" id="r-bnote"></p>
+      ${busyKind('broll') ? progressBar('broll') : ''}</div>
     <div class="card"><h3>Notes <span class="pill">${open.length} open</span></h3>
       <div class="list" style="max-height:44vh;overflow:auto">${notes.length ? notes.map(n => `<div class="item note ${n.resolvedIn != null ? 'done' : ''}" style="align-items:flex-start">
         <a href="#" data-seek="${n.t}" class="small" style="min-width:52px">${fmt(n.t)}${n.end != null ? '<br>–' + fmt(n.end) : ''}</a>
@@ -529,23 +599,16 @@ VIEWS.review = async el => {
       <p class="small muted" style="margin:6px 0 0">${!S.settings.claude.ready ? 'Set up Claude Code in Setup to revise from notes.' : stale ? 'Update the preview first.' : 'Claude changes the cut, the color and the music to match your notes, then rebuilds the preview.'}</p>
       ${busyKind('revise') || busyKind('preview') ? progressBar(busyKind('revise') ? 'revise' : 'preview') : ''}
     </div>
-    <div class="card"><h3>B-roll <span class="pill">${(p.broll || []).length}</span></h3>
-      <p class="small muted">Clips from your footage library that cover the talking head while you keep talking.</p>
-      <div class="list" id="r-broll" style="max-height:32vh;overflow:auto"></div>
-      <input id="r-bask" style="width:100%;margin:6px 0" placeholder="Optional: what you want, e.g. more drone footage, nothing in the first minute">
-      <button class="ghost" id="r-bfind" style="width:100%" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('broll') ? 'Finding b-roll…' : (p.broll || []).length ? 'Find more b-roll' : 'Find b-roll'}</button>
-      <p class="small muted" style="margin:6px 0 0" id="r-bnote"></p>
-      ${busyKind('broll') ? progressBar('broll') : ''}</div>
     <div class="card"><h3>Music <span class="pill">${(p.musicPlan || []).length ? `${p.musicPlan.length} cue${p.musicPlan.length === 1 ? '' : 's'}` : 'in order'}</span></h3>
       <p class="small muted">${(p.musicPlan || []).length ? 'Claude placed your songs to fit each moment. Notes can change it (e.g. "different song here", "let the music swell").' : 'Right now your songs simply play in order under the whole video. Match music lets Claude pick which song, and which part of it, goes where.'}</p>
       <div class="list" id="r-cues" style="max-height:28vh;overflow:auto"></div>
       <input id="r-mask" style="width:100%;margin:6px 0" placeholder="Optional: e.g. keep it quiet until the turn, end on the upbeat song">
-      <div class="row"><button class="ghost" id="r-mscore" style="flex:1" ${working || !(p.music || []).length || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('score') ? 'Matching music…' : (p.musicPlan || []).length ? 'Match music again' : 'Match music to the video'}</button>
+      <div class="row"><button class="ghost" id="r-mscore" style="flex:1" ${working || !(p.music || []).some(m => !m.skip) || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('score') ? 'Matching music…' : (p.musicPlan || []).length ? 'Match music again' : 'Match music to the video'}</button>
         ${(p.musicPlan || []).length ? `<button class="ghost tiny" id="r-mclear" ${working ? 'disabled' : ''}>Songs in order</button>` : ''}</div>
-      <p class="small muted" style="margin:6px 0 0">${!(p.music || []).length ? 'Add songs on the Footage & music page first.' : !S.settings.claude.ready ? 'Set up Claude Code in Setup.' : 'The app measures each song (energy, tempo, quiet and big parts), then Claude reads that with your words and frames from the cut.'}</p>
+      <p class="small muted" style="margin:6px 0 0">${!(p.music || []).some(m => !m.skip) ? 'Tick songs on the Footage & music page first.' : !S.settings.claude.ready ? 'Set up Claude Code in Setup.' : 'The app measures each song (energy, tempo, quiet and big parts), then Claude reads that with your words and frames from the cut.'}</p>
       ${busyKind('score') ? progressBar('score') : ''}</div>
     ${p.lastRevision ? `<div class="card"><h3>Last revision</h3><p class="small">${esc(p.lastRevision.summary || '')}</p></div>` : ''}
-    <div class="card"><div class="row"><span class="small muted" style="flex:1">Version ${p.revision} · ${p.segments.length} parts · ${clock(L)}</span><button class="ghost tiny" id="r-undo" ${(p.history || []).length && !working ? '' : 'disabled'}>Undo last change</button></div>
+    <div class="card"><div class="row"><span class="small muted" style="flex:1">Version ${p.revision} · ${p.segments.length} parts · ${clock(L)}</span><button class="ghost tiny" id="r-angles" ${working ? 'disabled' : ''} title="Find the second camera, line it up by sound, and switch to it at cuts">${twoCams ? 'Redo camera angles' : 'Find the other angle'}</button><button class="ghost tiny" id="r-undo" ${(p.history || []).length && !working ? '' : 'disabled'}>Undo last change</button></div>
       ${(p.history || []).length ? `<p class="small muted" style="margin:6px 0 0">Undo goes back to: ${esc(p.history.at(-1).label)}</p>` : ''}</div>
   </div></div>${nextBtn('render', 'Render')}`;
 
@@ -562,7 +625,37 @@ VIEWS.review = async el => {
   };
   showMark();
   const now = () => (v ? v.currentTime : 0);
-  const tick = () => { $('#r-time', el).textContent = `${fmt(now())} / ${fmt(L)}`; $('#r-at', el).textContent = fmt(now()); $('#r-head', el).style.left = Math.min(100, now() / L * 100) + '%'; };
+  // fine-tune the part under the playhead
+  let partIdx = -1;
+  const showPart = force => {
+    let a = 0, i = 0;
+    for (; i < p.segments.length - 1 && a + segLen(p.segments[i]) <= now(); i++) a += segLen(p.segments[i]);
+    if (i === partIdx && !force) return;
+    partIdx = i;
+    const sg = p.segments[i], side = sg.angle === 'side';
+    $('#r-part', el).innerHTML = `<div class="row" style="align-items:center;flex-wrap:wrap;gap:6px"><b>Part ${i + 1} of ${p.segments.length}</b>
+      <span class="small muted">${fmt(a)}–${fmt(a + segLen(sg))} · ${side ? 'other angle' : 'main camera'}</span><span style="flex:1"></span>
+      <span class="small">Start</span><button class="ghost tiny" data-fine="dIn:-0.1" title="Start 0.1 s earlier">◀ 0.1</button><button class="ghost tiny" data-fine="dIn:0.1" title="Start 0.1 s later">0.1 ▶</button>
+      <span class="small">End</span><button class="ghost tiny" data-fine="dOut:-0.1" title="End 0.1 s earlier">◀ 0.1</button><button class="ghost tiny" data-fine="dOut:0.1" title="End 0.1 s later">0.1 ▶</button>
+      ${twoCams ? `<button class="ghost tiny" data-fine="angle:${side ? 'main' : 'side'}">${side ? 'Use main camera' : 'Use other angle'}</button>` : ''}
+      <button class="ghost tiny" data-fine="remove:1" title="Cut this part out">Remove part</button>
+      <button class="ghost tiny" id="r-bhere" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''} title="Claude picks clips from your footage library that match what you say in this part">Add b-roll here</button></div>`;
+    $$('[data-fine]', el).forEach(b => { b.onclick = async () => {
+      const [k, val] = b.dataset.fine.split(':');
+      try { S.reviewT = now(); adopt(await call('edit:segment', S.dir, partIdx, { [k]: k === 'angle' ? val : +val })); toast('Changed. Update the preview to see it (Undo goes back).'); render(); }
+      catch (e) { toast(cleanErr(e), true); }
+    }; });
+    const bh = $('#r-bhere', el);
+    if (bh) bh.onclick = () => findBroll(`Add 1 or 2 b-roll clips between ${fmt(a)} and ${fmt(a + segLen(sg))} (part ${i + 1}) that match what I say there. Keep all the b-roll already placed.` + ($('#r-bask', el).value.trim() ? ' Also: ' + $('#r-bask', el).value.trim() : ''));
+  };
+  const findBroll = async ask => {
+    S.reviewT = now();
+    const run = runJob('broll:find', [S.dir, ask]); setTimeout(() => S.stage === 'review' && render(), 200);
+    try { const r = await run; adopt(r.project); toast(r.summary || `${r.count} b-roll clips placed`); } catch { await reloadProject(); }
+    if (S.stage === 'review') render();
+  };
+  showPart(true);
+  const tick = () => { showPart(); $('#r-time', el).textContent = `${fmt(now())} / ${fmt(L)}`; $('#r-at', el).textContent = fmt(now()); $('#r-head', el).style.left = Math.min(100, now() / L * 100) + '%'; };
   if (v) { v.ontimeupdate = tick; v.onseeked = tick; if (S.reviewT) v.currentTime = S.reviewT; v.onpause = () => { S.reviewT = v.currentTime; }; }
   const seek = t => { if (v) { v.currentTime = Math.max(0, Math.min(L, +t)); tick(); } };
   $$('[data-seek]', el).forEach(a => { a.onclick = e => { e.preventDefault(); e.stopPropagation(); seek(a.dataset.seek); }; });
@@ -626,11 +719,7 @@ VIEWS.review = async el => {
   $$('[data-bdel]', el).forEach(b => { b.onclick = async () => { adopt(await call('broll:remove', S.dir, b.dataset.bdel)); toast('Removed. Update the preview to see it.'); render(); }; });
   $('#r-bnote', el).textContent = !S.settings.elevenlabs.hasKey && trs.have < trs.clips ? 'Add your ElevenLabs key in Setup: it transcribes your clips so b-roll lands on the right words.'
     : trs.have < trs.clips ? 'Your clips get transcribed first (ElevenLabs), once.' : 'Uses your footage library and your transcript. Notes can ask for b-roll changes too.';
-  $('#r-bfind', el).onclick = async () => {
-    const run = runJob('broll:find', [S.dir, $('#r-bask', el).value.trim()]); setTimeout(() => S.stage === 'review' && render(), 200);
-    try { const r = await run; adopt(r.project); toast(r.summary || `${r.count} b-roll clips placed`); } catch { await reloadProject(); }
-    if (S.stage === 'review') render();
-  };
+  $('#r-bfind', el).onclick = () => findBroll($('#r-bask', el).value.trim());
 
   // music cues
   const cues = await call('music:cues', S.dir);
@@ -646,6 +735,11 @@ VIEWS.review = async el => {
   };
   if ($('#r-mclear', el)) $('#r-mclear', el).onclick = async () => { adopt(await call('music:clear', S.dir)); toast('Songs play in order again. Update the preview to hear it.'); render(); };
 
+  $('#r-angles', el).onclick = async () => {
+    const run = runJob('edit:angles', [S.dir]); setTimeout(() => S.stage === 'review' && render(), 200);
+    try { const r = await run; adopt(r.project); toast(S.project.lastRevision ? S.project.lastRevision.summary : 'Done'); } catch { await reloadProject(); }
+    if (S.stage === 'review') render();
+  };
   $('#r-undo', el).onclick = async () => { await flushSave(); adopt(await call('edit:undo', S.dir)); toast('Undone. Update the preview to see it.'); render(); };
 };
 

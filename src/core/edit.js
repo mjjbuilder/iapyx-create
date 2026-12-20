@@ -82,11 +82,11 @@ async function scanMusic(p, folder) {
     if (known) { keep.push(known); continue; }
     const info = await media.probe(f).catch(() => null);
     if (!info || !info.duration) continue;
-    added.push({ src: f, name: path.relative(folder, f), duration: info.duration });
+    added.push({ src: f, name: path.relative(folder, f), duration: info.duration, skip: true });  // you tick the ones to use
   }
   keep.sort((a, b) => (p.music || []).indexOf(a) - (p.music || []).indexOf(b));
   p.musicFolder = folder;
-  p.music = [...keep, ...added];
+  p.music = [...keep.filter(m => !m.skip), ...keep.filter(m => m.skip), ...added];
   p.musicPlan = (p.musicPlan || []).filter(c => p.music.some(m => m.src === c.track));
   return p;
 }
