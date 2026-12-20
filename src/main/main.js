@@ -46,6 +46,7 @@ app.whenReady().then(() => {
       if (process.env.IAPYX_PROJECT) {
         await win.webContents.executeJavaScript(`openProject(${JSON.stringify(process.env.IAPYX_PROJECT)}).then(() => go(${JSON.stringify(process.env.IAPYX_STAGE || 'title')}))`);
       } else if (process.env.IAPYX_STAGE) await win.webContents.executeJavaScript(`go(${JSON.stringify(process.env.IAPYX_STAGE)})`);
+      if (process.env.IAPYX_EVAL) await win.webContents.executeJavaScript(process.env.IAPYX_EVAL);
       setTimeout(async () => {
         const img = await win.webContents.capturePage();
         fs.writeFileSync(process.env.IAPYX_SCREENSHOT, img.toPNG());
@@ -511,28 +512,37 @@ handle('inserts:items', (dir, id, opts) => locked(dir, async () => {
   p.revision++;
   return save(dir, p);
 }));
-// ---- layer 1: cut out ums and uhs ----
-handle('edit:fillers', dir => job('fillers', async (progress, state) => {
+// ---- layer 1: ums and uhs, listed so he can choose which to cut ----
+async function fillerTranscripts(dir, p0, progress, state) {
   const s = settings.get();
-  const p0 = load(dir);
-  if (!p0.segments.length) throw new Error('Put the video together first.');
   let tr = transcript.load(dir, p0);
   const need = p0.clips.some(c => c.hasAudio && c.camera !== 'side' && !(tr[c.id] && tr[c.id].source === 'elevenlabs'));
   if (need) {
     if (!(s.elevenlabs || {}).apiKey) throw new Error('Add your ElevenLabs key in Setup: the app needs word timings to find the ums.');
-    tr = await transcript.elevenlabs(dir, p0, s.elevenlabs.apiKey, { onProgress: x => progress({ stage: x.stage, pct: (x.pct || 0) * 0.4 }), isCancelled: () => state.cancelled });
+    tr = await transcript.elevenlabs(dir, p0, s.elevenlabs.apiKey, { onProgress: x => progress({ stage: x.stage, pct: (x.pct || 0) * 0.9 }), isCancelled: () => state.cancelled });
   }
+  return tr;
+}
+handle('edit:fillersFind', dir => job('fillers', async (progress, state) => {
+  const p0 = load(dir);
+  if (!p0.segments.length) throw new Error('Put the video together first.');
+  const tr = await fillerTranscripts(dir, p0, progress, state);
+  return { list: edit.findFillers(load(dir), tr), revision: load(dir).revision };
+}));
+handle('edit:fillersCut', (dir, keys) => job('fillers', async (progress, state) => {
+  const p0 = load(dir);
+  const tr = await fillerTranscripts(dir, p0, progress, state);
   let n = 0;
   const p = await locked(dir, () => {
     const p = load(dir);
-    edit.snapshot(p, 'Before removing ums and uhs');
-    n = edit.removeFillers(p, tr);
+    edit.snapshot(p, 'Before cutting ums and uhs');
+    n = edit.removeFillers(p, tr, { only: new Set(keys || []) });
     if (n) { p.revision++; p.lastRevision = { at: new Date().toISOString(), revision: p.revision, summary: `Cut out ${n} um${n === 1 ? '' : 's'} and uh${n === 1 ? '' : 's'}.` }; }
     else p.history.pop();
     return save(dir, p);
   });
   if (!n) return { project: p, count: 0 };
-  return { count: n, ...(await preview(dir, p, progress, state, 0.4)) };
+  return { count: n, ...(await preview(dir, p, progress, state, 0.2)) };
 }));
 // ---- layer 4: transitions and punch-ins ----
 handle('touches:suggest', (dir, request, fromNotes) => job('touches', async (progress, state) => {

@@ -183,12 +183,31 @@ function normFx(fx) {
 // word timings from the transcript. Returns how many were cut.
 const FILLERS = new Set(['um', 'umm', 'ummm', 'uh', 'uhh', 'uhm', 'uhhm', 'er', 'erm', 'ehm', 'ah', 'ahh', 'hmm', 'hm', 'mm', 'mmm']);
 const isFiller = w => FILLERS.has(String(w).toLowerCase().replace(/[^a-z]/g, ''));
-function removeFillers(p, transcripts, { pad = 0.02 } = {}) {
+// Every filler inside the edit, in order, with its preview time and the words around
+// it, so the creator can listen and choose. key = clip + source time.
+const fillerKey = (clip, w) => `${clip}@${w.start.toFixed(2)}`;
+function findFillers(p, transcripts) {
+  const out = [];
+  let acc = 0;
+  for (const s of p.segments) {
+    const ws = (transcripts[s.clip] || {}).words || [];
+    ws.forEach((w, i) => {
+      if (!isFiller(w.w) || w.start < s.in - 0.05 || w.end > s.out + 0.05) return;
+      const before = ws.slice(Math.max(0, i - 6), i).map(x => x.w).join(' ');
+      const after = ws.slice(i + 1, i + 7).map(x => x.w).join(' ');
+      out.push({ key: fillerKey(s.clip, w), word: w.w, at: +(acc + Math.max(0, w.start - s.in)).toFixed(2), dur: +(w.end - w.start).toFixed(2), before, after });
+    });
+    acc += segLen(s);
+  }
+  return out;
+}
+
+function removeFillers(p, transcripts, { pad = 0.02, only = null } = {}) {
   let n = 0;
   const out = [];
   for (const s of p.segments) {
     const t = transcripts[s.clip];
-    const cuts = (t ? t.words : []).filter(w => isFiller(w.w) && w.start >= s.in - 0.05 && w.end <= s.out + 0.05)
+    const cuts = (t ? t.words : []).filter(w => isFiller(w.w) && w.start >= s.in - 0.05 && w.end <= s.out + 0.05 && (!only || only.has(fillerKey(s.clip, w))))
       .map(w => [Math.max(s.in, w.start - pad), Math.min(s.out, w.end + pad)]).sort((a, b) => a[0] - b[0]);
     if (!cuts.length) { out.push(s); continue; }
     let t0 = s.in, first = true;
@@ -363,4 +382,4 @@ function takesToSegments(p, picks, transcripts) {
   return segs;
 }
 
-module.exports = { normFx, TRANSITIONS, removeFillers, isFiller, scanMusic, takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };
+module.exports = { normFx, TRANSITIONS, removeFillers, findFillers, isFiller, scanMusic, takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };

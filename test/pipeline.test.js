@@ -270,6 +270,12 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   assert.strictEqual(edit.removeFillers(fp, ftr), 2, 'two fillers');
   assert.deepStrictEqual(fp.segments.map(x => [x.in, x.out]), [[0, 0.98], [1.42, 2.98], [3.32, 5]], 'cut around them');
   assert(fp.segments[0].fx && !fp.segments[1].fx && fp.segments[2].take === 2, 'transition stays on the first piece, take on all');
+  const fp2 = { segments: [{ clip: 'c', in: 0, out: 5 }] };
+  const found = edit.findFillers(fp2, ftr);
+  assert.deepStrictEqual(found.map(x => [x.word, x.at]), [['um,', 1], ['Uhh', 3]], 'listed with preview times');
+  assert(found[0].before === 'So' && found[0].after.startsWith('yeah'), 'with the words around it');
+  assert.strictEqual(edit.removeFillers(fp2, ftr, { only: new Set([found[1].key]) }), 1, 'only the ticked one');
+  assert.deepStrictEqual(fp2.segments.map(x => [x.in, x.out]), [[0, 2.98], [3.32, 5]], 'the um stays in');
   // layer 4: touches survive a revision and render
   mp.segments[0].fx = { tin: 'fade', zoom: 20 };
   const ve2 = edit.validateEdit(mp, { segments: mp.segments.map(x => ({ clip: x.clip, in: x.in, out: x.out })) });

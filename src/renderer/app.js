@@ -568,8 +568,11 @@ const layerView = async (el, stg) => {
       <p class="small muted" style="margin:6px 0 0" id="r-bnote"></p>
       ${busyKind('broll') ? progressBar('broll') : ''}</div>` : ''}
     ${layer === 'footage' ? `<div class="card" id="r-inserts"></div>` : ''}
-    ${layer === 'main' ? `<div class="card"><h3>Ums and uhs</h3><p class="small muted">Finds every um, uh and erm in what you said (from the transcript's word timings) and cuts it out. Undo brings them back.</p>
-      <button class="ghost" id="r-fillers" style="width:100%" ${working ? 'disabled' : ''}>${busyKind('fillers') ? 'Removing…' : 'Remove ums and uhs'}</button>
+    ${layer === 'main' ? `<div class="card"><h3>Ums and uhs${S.fillers && S.fillers.dir === S.dir ? ` <span class="pill">${S.fillers.list.length}</span>` : ''}</h3>
+      <p class="small muted">Lists every um, uh and erm with the words around it. Play each one and tick the ones to cut; the rest stay. Undo brings cut ones back.</p>
+      <div class="list" id="r-flist" style="max-height:34vh;overflow:auto"></div>
+      <div class="row" style="margin-top:6px"><button class="ghost" id="r-ffind" style="flex:1" ${working ? 'disabled' : ''}>${busyKind('fillers') ? 'Working…' : S.fillers && S.fillers.dir === S.dir ? 'Find them again' : 'Find ums and uhs'}</button>
+        <button id="r-fcut" style="flex:1" disabled>Cut ticked</button></div>
       ${busyKind('fillers') ? progressBar('fillers') : ''}</div>` : ''}
     ${layer === 'angles' ? `<div class="card"><h3>Camera angles</h3><p class="small muted">${twoCams ? `${p.segments.filter(x => x.angle === 'side').length} of ${p.segments.length} parts use the other angle (shown lighter on the bar under the video). Switch any part with the box under the video.` : 'Only one camera is set up. If you filmed with two, press Find the other angle, or set the second camera on Footage & music.'}</p>
       <button class="ghost" id="r-angles" style="width:100%" ${working ? 'disabled' : ''} title="Find the second camera, line it up by sound, and switch to it at cuts">${twoCams ? 'Redo camera angles automatically' : 'Find the other angle'}</button>
@@ -717,12 +720,34 @@ const layerView = async (el, stg) => {
     : trs.have < trs.clips ? 'Your clips get transcribed first (ElevenLabs), once.' : 'Uses your footage library and your transcript. Notes can ask for b-roll changes too.';
   $('#r-bfind', el).onclick = () => findBroll($('#r-bask', el).value.trim()); }
   if ($('#r-inserts', el)) insertsCard($('#r-inserts', el), working);
-  if ($('#r-fillers', el)) $('#r-fillers', el).onclick = async () => {
-    S.reviewT = now();
-    const run = runJob('edit:fillers', [S.dir]); setTimeout(() => S.stage === stg && render(), 200);
-    try { const r = await run; adopt(r.project); toast(r.count ? `Cut out ${r.count} ums and uhs.` : 'No ums or uhs found.'); } catch { await reloadProject(); }
-    if (S.stage === stg) render();
-  };
+  if ($('#r-flist', el)) {
+    const F = S.fillers && S.fillers.dir === S.dir ? S.fillers : null;
+    const fresh = F && F.revision === p.revision;
+    const tick = () => { const n = F ? F.list.filter(x => F.cut.has(x.key)).length : 0; $('#r-fcut', el).disabled = !n || !!working || !fresh; $('#r-fcut', el).textContent = `Cut ${n} ticked`; };
+    if (!F) $('#r-flist', el).innerHTML = '';
+    else if (!fresh) $('#r-flist', el).innerHTML = '<p class="small warn">The edit changed since this list was made. Press Find them again.</p>';
+    else {
+      $('#r-flist', el).innerHTML = F.list.length ? `<div class="row small" style="margin-bottom:4px"><a href="#" id="r-fall">Tick all</a><a href="#" id="r-fnone">Untick all</a></div>` + F.list.map(x => `<div class="item" style="align-items:flex-start">
+        <input type="checkbox" data-fkey="${esc(x.key)}" ${F.cut.has(x.key) ? 'checked' : ''} title="Cut this one">
+        <a href="#" data-fplay="${x.at}" class="small" style="min-width:48px" title="Play from just before it">▶ ${fmt(x.at)}</a>
+        <span class="grow small" style="white-space:normal"><span class="muted">…${esc(x.before)}</span> <b>${esc(x.word)}</b> <span class="muted">${esc(x.after)}…</span></span></div>`).join('') : '<p class="small muted">No ums or uhs found.</p>';
+      $$('[data-fkey]', el).forEach(c => { c.onchange = () => { c.checked ? F.cut.add(c.dataset.fkey) : F.cut.delete(c.dataset.fkey); tick(); }; });
+      $$('[data-fplay]', el).forEach(a => { a.onclick = e => { e.preventDefault(); seek(Math.max(0, +a.dataset.fplay - 1.5)); if (v) v.play(); }; });
+      if ($('#r-fall', el)) { $('#r-fall', el).onclick = e => { e.preventDefault(); F.list.forEach(x => F.cut.add(x.key)); render(); }; $('#r-fnone', el).onclick = e => { e.preventDefault(); F.cut.clear(); render(); }; }
+    }
+    tick();
+    $('#r-ffind', el).onclick = async () => {
+      const run = runJob('edit:fillersFind', [S.dir]); setTimeout(() => S.stage === stg && render(), 200);
+      try { const r = await run; S.fillers = { dir: S.dir, list: r.list, revision: r.revision, cut: new Set() }; await reloadProject(); toast(r.list.length ? `${r.list.length} found. Play them and tick the ones to cut.` : 'No ums or uhs found.'); } catch { /* toast shown */ }
+      if (S.stage === stg) render();
+    };
+    $('#r-fcut', el).onclick = async () => {
+      S.reviewT = now();
+      const run = runJob('edit:fillersCut', [S.dir, [...F.cut]]); setTimeout(() => S.stage === stg && render(), 200);
+      try { const r = await run; adopt(r.project); S.fillers = null; toast(`Cut ${r.count}. The rest stay in.`); } catch { await reloadProject(); }
+      if (S.stage === stg) render();
+    };
+  }
   if ($('#r-fxlist', el)) {
     let acc = 0;
     $('#r-fxlist', el).innerHTML = p.segments.map((sg, i) => { const at = acc; acc += segLen(sg); return sg.fx ? `<div class="item" style="align-items:flex-start"><a href="#" data-fxseek="${at + 0.05}" class="small" style="min-width:52px">${fmt(at)}</a>
