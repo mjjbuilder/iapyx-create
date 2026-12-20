@@ -177,8 +177,10 @@ class Builder {
 
     // layer 3 inserts after the talking (e.g. photos over a song), each with its own song
     const mont = { files: [], length: 0 };
+    const extras = [];  // what plays after the talking, for the timeline
     for (const ins of (p.inserts || []).filter(x => !x.off)) {
       const r = await this.insert(ins, cache, prof, fps);
+      if (r.length) extras.push({ name: ins.name || 'Insert', at: +(total + mont.length).toFixed(3), len: +r.length.toFixed(3) });
       mont.files.push(...r.files); mont.length += r.length;
     }
     list.push(...mont.files);
@@ -186,6 +188,7 @@ class Builder {
     const card = endCardLength(p);
     if (card) list.push(await this.endCard(cache, prof, fps, card));
     const D = total + mont.length + card;
+    if (card) extras.push({ name: 'Fundraiser end card', at: +(total + mont.length).toFixed(3), len: card });
 
     const work = path.join(this.dir, '.iapyx', 'work');
     fs.mkdirSync(work, { recursive: true });
@@ -241,7 +244,7 @@ class Builder {
     await this.ff(args, work, D, f => this.onProgress({ stage: 'Adding music and finishing', pct: 0.86 + f * 0.14 }));
     fs.renameSync(tmp, outFile);
     this.onProgress({ stage: 'Done', pct: 1 });
-    return { file: outFile, duration: D };
+    return { file: outFile, duration: D, talk: total, extras };
   }
 
   // An insert: a run of photos and/or clips shown full screen, each for a while, over

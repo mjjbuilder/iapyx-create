@@ -536,7 +536,11 @@ const layerView = async (el, stg) => {
   if (!p.segments.length) { el.innerHTML = head(LY.title, '') + `<div class="card"><p class="muted">Put the video together first.</p><button data-go="footage">Footage & music</button></div>`; return; }
   const hasPreview = await call('file:exists', S.dir + sep() + '.iapyx' + sep() + 'preview.mp4');
   const stale = p.previewRevision !== p.revision || S.gradeChanged || S.insChanged;
-  const L = editLength(p);
+  // the timeline covers what plays after the talking too (inserts, end card)
+  const T = editLength(p);
+  const lay = p.previewLayout && Math.abs(p.previewLayout.talk - T) < 0.05 ? p.previewLayout : null;
+  const extras = lay ? lay.extras || [] : [];
+  const L = Math.max(T, lay ? lay.total : T);
   const mine = p.notes.filter(n => !layer || n.layer === layer);
   const open = mine.filter(n => n.resolvedIn == null);
   const working = busyKind('revise') || busyKind('preview') || busyKind('assemble') || busyKind('broll') || busyKind('score') || busyKind('fillers') || busyKind('touches');
@@ -551,6 +555,7 @@ const layerView = async (el, stg) => {
     <div class="scrub" id="r-scrub" title="Click to jump. Each block is one part of the edit.">
       ${(() => { let a = 0; return p.segments.map((s, i) => { const w = segLen(s) / L * 100; const h = `<div class="seg ${i % 2 ? 'b' : ''} ${s.angle === 'side' ? 'side' : ''} ${s.fx ? 'fx' : ''}" title="${s.angle === 'side' ? 'Other camera angle' : ''}${s.fx ? ' ' + (s.fx.tin ? TIN[s.fx.tin] : '') + (s.fx.zoom ? ' zoom ' + s.fx.zoom + '%' : '') : ''}" style="left:${a / L * 100}%;width:${w}%"></div>`; a += segLen(s); return h; }).join(''); })()}
       ${notes.map(n => `<div class="mark ${n.resolvedIn != null ? 'done' : ''}" style="left:${Math.min(100, n.t / L * 100)}%${n.end != null ? `;width:${Math.max(0.4, (n.end - n.t) / L * 100)}%` : ''}" data-seek="${n.t}" title="${esc(n.text)}"></div>`).join('')}
+      ${extras.map(x => `<div class="seg extra" title="${esc(x.name)}" style="left:${x.at / L * 100}%;width:${x.len / L * 100}%"><span>${esc(x.name)}</span></div>`).join('')}
       <div class="sel" id="r-sel" style="display:none"></div><div id="r-blane"></div><div id="r-mlane"></div><div class="head" id="r-head"></div>
     </div>
     <div class="row small muted" style="margin:4px 0 10px"><span id="r-time">0:00.0 / ${fmt(L)}</span><span style="flex:1"></span>
@@ -622,6 +627,13 @@ const layerView = async (el, stg) => {
   // fine-tune the part under the playhead
   let partIdx = -1;
   const showPart = force => {
+    const ex = now() >= T ? extras.find(x => now() >= x.at && now() < x.at + x.len) || extras[extras.length - 1] : null;
+    if (ex) {
+      if (partIdx === -2 && !force) return;
+      partIdx = -2;
+      $('#r-part', el).innerHTML = `<div class="row" style="align-items:center"><b>${esc(ex.name)}</b><span class="small muted">${fmt(ex.at)}–${fmt(ex.at + ex.len)} · after the talking</span><span style="flex:1"></span>${ex.name !== 'Fundraiser end card' ? '<a href="#" data-go="l3" class="small">Change it on Layer 3</a>' : '<a href="#" data-go="render" class="small">Change it on Render</a>'}</div>`;
+      return;
+    }
     let a = 0, i = 0;
     for (; i < p.segments.length - 1 && a + segLen(p.segments[i]) <= now(); i++) a += segLen(p.segments[i]);
     if (i === partIdx && !force) return;
@@ -655,6 +667,8 @@ const layerView = async (el, stg) => {
   };
   showPart(true);
   const tick = () => { showPart(); $('#r-time', el).textContent = `${fmt(now())} / ${fmt(L)}`; $('#r-at', el).textContent = fmt(now()); $('#r-head', el).style.left = Math.min(100, now() / L * 100) + '%'; };
+  // previews built before the timeline knew about inserts: measure what's after the talking
+  if (v && !lay && !stale) v.onloadedmetadata = () => { if (v.duration > T + 0.5 && S.stage === stg) { p.previewLayout = { talk: T, extras: [{ name: 'After the talking', at: T, len: v.duration - T }], total: v.duration }; S.reviewT = v.currentTime || S.reviewT; render(); } };
   if (v) { v.ontimeupdate = tick; v.onseeked = tick; if (S.reviewT) v.currentTime = S.reviewT; v.onpause = () => { S.reviewT = v.currentTime; }; }
   const seek = t => { if (v) { v.currentTime = Math.max(0, Math.min(L, +t)); tick(); } };
   $$('[data-seek]', el).forEach(a => { a.onclick = e => { e.preventDefault(); e.stopPropagation(); seek(a.dataset.seek); }; });
@@ -851,7 +865,7 @@ VIEWS.render = async el => {
   el.innerHTML = head('Render', 'The full-quality video, with the same cut, color and music as the preview.') + `
   <div class="cols"><div>
     <div class="card"><label class="block" style="max-width:420px">Format<select data-p="render.profile">${profiles.map(n => `<option>${esc(n)}</option>`).join('')}</select></label>
-      <p class="small muted">Length ${clock(editLength(p) + card)}${card ? ' including the end card' : ''}. Saved to the project's exports folder. Vertical crops the center of the frame.</p>
+      <p class="small muted">Length ${clock(p.previewLayout && Math.abs(p.previewLayout.talk - editLength(p)) < 0.05 ? p.previewLayout.total : editLength(p) + card)}${(p.inserts || []).some(x => !x.off) || card ? ` including ${[(p.inserts || []).some(x => !x.off) && 'inserts', card && 'the end card'].filter(Boolean).join(' and ')}` : ''}. Saved to the project's exports folder. Vertical crops the center of the frame.</p>
       <button id="rd-go" ${!p.segments.length || busyKind('render') ? 'disabled' : ''}>${busyKind('render') ? 'Rendering…' : 'Render final video'}</button>
       ${busyKind('render') ? progressBar('render') : ''}</div>
     <div class="card"><h3>Exports</h3><div class="list">${exportsList.length ? exportsList.map(x => `<div class="item"><span class="grow">${esc(x.name)}<div class="small muted">${new Date(x.mtime).toLocaleString()}</div></span><button class="ghost tiny" data-play="${esc(x.path)}">Play</button><button class="ghost tiny" data-show="${esc(x.path)}">Show in folder</button></div>`).join('') : '<p class="muted small">Nothing rendered yet.</p>'}</div></div>

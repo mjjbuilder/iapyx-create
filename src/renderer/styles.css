@@ -117,3 +117,4 @@ table.setup { width: 100%; border-collapse: collapse; } table.setup td, table.se
 
 .item.off { opacity: .55; }
 .scrub .seg.fx { box-shadow: inset 0 3px 0 #e8c27a; }
+.scrub .seg.extra { background: #3b4a3a; overflow: hidden; } .scrub .seg.extra span { font-size: 10px; color: #cfe0c8; padding: 0 4px; white-space: nowrap; line-height: 1.6; }

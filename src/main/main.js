@@ -255,6 +255,7 @@ async function preview(dir, p, progress, state, offset = 0) {
     const cur = load(dir);
     cur.previewRevision = p.revision;
     cur.previewBuilt = Date.now();
+    cur.previewLayout = { talk: +r.talk.toFixed(3), extras: r.extras, total: +r.duration.toFixed(3) };
     save(dir, cur);
     return { ...r, project: cur };
   });

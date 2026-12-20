@@ -288,6 +288,7 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   mp.inserts = [{ id: 'i1', name: 'Photos', items: ['1.jpg', '2.png', '3.mp4'].map(x => path.join(insDir, x)), song: mp.music[0].src, songIn: 0, fit: false, per: 1.5 }];
   const insB = await new Builder(mcDir, mp).build('preview', path.join(mcDir, '.iapyx', 'insert.mp4'));
   near((await media.probe(insB.file)).duration, edit.totalLength(mp) + 4.5, 0.3, 'insert adds 3 x 1.5 s after the talking');
+  assert(insB.extras.length === 1 && Math.abs(insB.extras[0].len - 4.5) < 0.1 && Math.abs(insB.talk - edit.totalLength(mp)) < 0.01, 'layout for the timeline: ' + JSON.stringify(insB.extras));
   const { out: pxz } = await media.run(media.ffmpegPath(), ['-v', 'error', '-ss', (edit.totalLength(mp) + 0.7).toFixed(2), '-i', insB.file, '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { binary: true });
   assert(pxz[0] > 150 && pxz[2] < 90, 'first insert photo is the red one: ' + [...pxz]);
   // an old project's photo montage opens as an insert
