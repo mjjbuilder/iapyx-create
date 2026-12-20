@@ -38,6 +38,17 @@ function profileFor(p, kind) {
   return fin.height > fin.width ? { ...PREVIEW, width: 720, height: 1280 } : PREVIEW;
 }
 
+// An insert's pictures and clips: plain paths, or {path, rot, fit}.
+function insertItems(ins) {
+  return (ins.items || []).map(x => (typeof x === 'string' ? { path: x } : x)).filter(x => x && x.path);
+}
+// Where a song is at the end of the talking, if the score is playing it then.
+function songPosAtEnd(p, src) {
+  const T = p.segments.reduce((a, s) => a + segLen(s), 0);
+  const c = cuePlacements(p, T).filter(c => c.track === src && c.end >= T - 1.5).pop();
+  return c ? c.trackIn + (T - c.at) : null;
+}
+
 function endCardLength(p) { const f = p.fundraiser || {}; return f.enabled && f.url ? Math.max(3, +f.duration || 8) : 0; }
 
 // Split a segment (source time a..b of one talking-head clip) into pieces: plain
@@ -65,8 +76,10 @@ function pieces(s, broll) {
 
 // Fill the frame, except for footage that's a very different shape (vertical phone
 // video in a 16:9 edit): that sits on a blurred copy of itself.
+// mode 'whole' shows all of it, with black bars; 'fill' (default) fills the frame.
 const shapeCache = new Map();
-async function fitFilter(src, W, H) {
+async function fitFilter(src, W, H, mode = 'fill') {
+  if (mode === 'whole') return `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`;
   if (!shapeCache.has(src)) { const i = await media.probe(src); shapeCache.set(src, i.width && i.height ? i.width / i.height : W / H); }
   const r = shapeCache.get(src), R = W / H;
   if (Math.abs(Math.log(r / R)) < 0.35) return `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
@@ -108,8 +121,7 @@ class Builder {
       lutName = 'lut-' + hash(g.lut) + '.cube';
       fs.copyFileSync(g.lut, path.join(cache, lutName));
     }
-    // b-roll gets the same look without the camera LUT (it's usually from other cameras)
-    const gB = { ...g }; delete gB.lut;
+    // b-roll keeps its own natural look (it's from other cameras and phones)
     // the other camera angle has its own look (and LUT) when one was set
     const gS = p.gradeSide ? grade.normalize(p.gradeSide) : g;
     let lutS = lutName;
@@ -121,6 +133,8 @@ class Builder {
         fs.copyFileSync(gS.lut, path.join(cache, lutS));
       }
     }
+    const firstIns = (p.inserts || []).find(x => !x.off && insertItems(x).length);
+    const endFade = !!(firstIns && (firstIns.gap == null || +firstIns.gap > 0));
     for (let i = 0; i < p.segments.length; i++) {
       const s = p.segments[i];
       const clip = p.clips.find(c => c.id === s.clip);
@@ -141,18 +155,18 @@ class Builder {
         const nextFx = normFx((p.segments[i + 1] || {}).fx) || {};
         const zoom = !br && fx.zoom ? 1 + fx.zoom / 100 : 0;
         const vIn = pc.fadeIn && fx.tin ? fx.tin : null;
-        const vOut = pc.fadeOut && nextFx.tin === 'dip';
+        const vOut = pc.fadeOut && (nextFx.tin === 'dip' || (i === p.segments.length - 1 && endFade));
         const key = hash({ v: 4, zoom, vIn, vOut, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
-          br: br ? { src: br.src, at: +bIn.toFixed(3) } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3), g: p.gradeSide ? gS : null } : null });
+          br: br ? { src: br.src, at: +bIn.toFixed(3), fit: br.fit || 'fill', natural: 1 } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3), g: p.gradeSide ? gS : null } : null });
         const seg = path.join(cache, key + '.mkv');
         if (!fs.existsSync(seg)) {
           this.onProgress({ stage: label, pct: done / total * 0.85 });
-          const fit = br ? await fitFilter(br.src, W, H) : sf ? await fitFilter(sf.clip.src, W, H) : `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
+          const fit = br ? await fitFilter(br.src, W, H, br.fit) : sf ? await fitFilter(sf.clip.src, W, H) : `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
           const zf = zoom ? `scale=${Math.round(W * zoom / 2) * 2}:${Math.round(H * zoom / 2) * 2},crop=${W}:${H}` : null;
           const td = Math.min(vIn === 'fade' ? 0.5 : 0.3, L / 3);
           const tf = vIn === 'flash' ? `fade=t=in:st=0:d=${td.toFixed(3)}:color=white` : vIn ? `fade=t=in:st=0:d=${td.toFixed(3)}` : null;
           const of = vOut ? `fade=t=out:st=${Math.max(0, L - Math.min(0.3, L / 3)).toFixed(3)}:d=${Math.min(0.3, L / 3).toFixed(3)}` : null;
-          const vf = [fit, zf, 'setsar=1', `fps=${fps}`, grade.filter(br ? gB : sf ? gS : g, { lutName: br ? null : sf ? lutS : lutName }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
+          const vf = [fit, zf, 'setsar=1', `fps=${fps}`, br ? null : grade.filter(sf ? gS : g, { lutName: sf ? lutS : lutName }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
           const fade = Math.min(0.012, L / 4);
           const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
           const args = ['-y'];
@@ -178,8 +192,10 @@ class Builder {
     // layer 3 inserts after the talking (e.g. photos over a song), each with its own song
     const mont = { files: [], length: 0 };
     const extras = [];  // what plays after the talking, for the timeline
+    const insSongs = [];
     for (const ins of (p.inserts || []).filter(x => !x.off)) {
-      const r = await this.insert(ins, cache, prof, fps);
+      const r = await this.insert(ins, cache, prof, fps, total + mont.length);
+      if (r.song) insSongs.push(r.song);
       if (r.length) extras.push({ name: ins.name || 'Insert', at: +(total + mont.length).toFixed(3), len: +r.length.toFixed(3) });
       mont.files.push(...r.files); mont.length += r.length;
     }
@@ -237,6 +253,24 @@ class Builder {
     } else {
       fc.push('[0:a]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]');
     }
+    if (insSongs.length) {
+      // each insert's song as one continuous track; one that carries on from the
+      // talking starts at its level there and comes up over the black gap
+      const last = fc.length - 1;
+      fc[last] = fc[last].replace(/\[a\]$/, '[a0]');
+      let n = args.filter(x => x === '-i').length;
+      const labels = [];
+      for (const [k, sg] of insSongs.entries()) {
+        args.push('-ss', sg.in.toFixed(3), '-t', (sg.len + 0.05).toFixed(3), '-i', sg.src);
+        const ms = Math.round(sg.at * 1000);
+        const lv = sg.level.toFixed(3), from = sg.fromTalk ? Math.min(sg.level, (mm.volume / 100) * 1.5).toFixed(3) : lv;
+        const fo = Math.min(3, sg.len / 3);
+        fc.push(`[${n}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:${sg.len.toFixed(3)},asetpts=N/SR/TB,` +
+          `volume='${from}+(${lv}-${from})*min(1,t/2.5)':eval=frame${sg.fromTalk ? '' : ',afade=t=in:st=0:d=1'},afade=t=out:st=${(sg.len - fo).toFixed(3)}:d=${fo.toFixed(3)},adelay=${ms}|${ms}[s${k}]`);
+        labels.push(`[s${k}]`); n++;
+      }
+      fc.push(`[a0]${labels.join('')}amix=inputs=${labels.length + 1}:normalize=0:duration=first,alimiter=limit=0.95[a]`);
+    }
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     const tmp = outFile.replace(/\.mp4$/i, '') + '.part.mp4';
     args.push('-filter_complex', fc.join(';'), '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
@@ -247,57 +281,107 @@ class Builder {
     return { file: outFile, duration: D, talk: total, extras };
   }
 
-  // An insert: a run of photos and/or clips shown full screen, each for a while, over
-  // one song (cut into matching slices, so it plays continuously). Photos get a slow
-  // push-in. Without a song it's silent apart from the music bed... which has ended,
-  // so a clip's own sound is used instead.
-  async insert(ins, cache, prof, fps) {
-    const items = (ins.items || []).filter(f => fs.existsSync(f));
+  // An insert plays after the talking, full screen. Two kinds:
+  //  slides: photos and/or clips, each held a while with one slow, smooth push-in,
+  //          over one song that plays as a single continuous track (laid in the final
+  //          mix, so there's no glitch where pictures change). Starts after a short
+  //          black gap (the talking fades out into it) and fades up from black.
+  //  card:   one picture with words on it (e.g. "In loving memory of ..."), held,
+  //          faded in from and out to black.
+  // Returns the video pieces (with silent audio, or a clip's own sound when there's no
+  // song) and the song to lay under it.
+  async insert(ins, cache, prof, fps, startAt) {
+    const fpsN = eval(String(fps)), W = prof.width, H = prof.height;
+    const items = insertItems(ins).filter(it => fs.existsSync(it.path));
     if (!items.length) return { files: [], length: 0 };
+    const files = [];
+    let length = 0;
+    const silent = L => ['-f', 'lavfi', '-t', L.toFixed(4), '-i', 'anullsrc=r=48000:cl=stereo'];
+    const piece = async (name, L, build) => {
+      const out = path.join(cache, name + '.mkv');
+      if (!fs.existsSync(out)) { await build(name + '.tmp.mkv'); fs.renameSync(path.join(cache, name + '.tmp.mkv'), out); }
+      files.push(out); length += L;
+    };
+    const enc = ['-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', '-map_metadata', '-1'];
+    const gap = Math.max(0, ins.gap == null ? 1 : +ins.gap);
+    const blackPiece = async L => piece('black-' + hash({ W, H, fps, L, crf: prof.crf }), L, tmp => this.ff(['-y', '-f', 'lavfi', '-i', `color=c=black:s=${W}x${H}:r=${fps}:d=${L}`, ...silent(L),
+      '-map', '0:v', '-map', '1:a', '-t', String(L), ...enc, tmp], cache));
+    if (gap) await blackPiece(gap);
+
+    if (ins.kind === 'card') {
+      const it = items[0];
+      const hold = Math.max(3, +ins.hold || 7);
+      const src = await this.rotated(it, cache);
+      const key = hash({ v: 1, src, size: fs.statSync(src).size, W, H, fps, hold, t: ins.text || '', s: ins.sub || '', crf: prof.crf });
+      await piece('card-' + key, hold, async tmp => {
+        fs.mkdirSync(path.join(cache, 'fonts'), { recursive: true });
+        for (const x of fs.readdirSync(FONTS_DIR)) if (x.endsWith('.ttf')) fs.copyFileSync(path.join(FONTS_DIR, x), path.join(cache, 'fonts', x));
+        const ass = new Ass(W, H);
+        if (ins.text) ass.text({ text: ins.text, start: 0.6, end: hold, x: W / 2, y: H * 0.8, an: 5, size: 0.05, fade: 0.8 });
+        if (ins.sub) ass.text({ text: ins.sub, start: 1, end: hold, x: W / 2, y: H * 0.8 + ass.S * 0.075, an: 5, size: 0.032, font: 'Space Grotesk Medium', bold: false, fg: '#e8e8e8', fade: 0.8 });
+        fs.writeFileSync(path.join(cache, 'card-' + key + '.ass'), ass.toString());
+        const fit = await fitFilter(src, W, H, ins.fit || 'whole');
+        // a soft dark band at the bottom keeps the words readable on any picture
+        const vf = `[0:v]${fit},setsar=1,fps=${fps},drawbox=x=0:y=ih*0.62:w=iw:h=ih*0.38:color=black@0.45:t=fill,subtitles=f=card-${key}.ass:fontsdir=fonts,fade=t=in:st=0:d=1.2,fade=t=out:st=${(hold - 1.5).toFixed(2)}:d=1.5,format=yuv420p[v]`;
+        await this.ff(['-y', '-loop', '1', '-framerate', String(fps), '-t', String(hold), '-i', src, ...silent(hold), '-filter_complex', vf, '-map', '[v]', '-map', '1:a', '-t', String(hold), ...enc, tmp], cache);
+      });
+      if (+ins.tail > 0) await blackPiece(+ins.tail);
+      return { files, length, song: null };
+    }
+
     const song = ins.song && abs(this.dir, ins.song);
     if (song && !fs.existsSync(song)) throw new Error(`Song not found: ${song}`);
-    const fpsN = eval(String(fps)), W = prof.width, H = prof.height;
-    const songIn = Math.max(0, +ins.songIn || 0);
+    let songIn = Math.max(0, +ins.songIn || 0);
+    if (song && ins.songFromTalk) { const c = songPosAtEnd(this.p, ins.song); if (c != null) songIn = c; }
     let per = Math.max(1, +ins.per || 3);
-    if (song && ins.fit !== false) {
-      // spread the items over the rest of the song
-      const sd = (await media.probe(song)).duration || 0;
-      if (sd - songIn > items.length) per = Math.max(1.5, Math.min(12, (sd - songIn) / items.length));
+    let sd = 0;
+    if (song) sd = (await media.probe(song)).duration || 0;
+    if (song && ins.fit !== false && sd - songIn - gap > items.length) {
+      // spread the pictures over the rest of the song: the last one ends with it
+      per = Math.max(1.5, Math.min(15, (sd - songIn - gap) / items.length));
     }
     const frames = Math.max(1, Math.round(per * fpsN)), L = frames / fpsN;
-    const files = [];
+    const zoom = ins.zoom == null ? 0.06 : Math.max(0, Math.min(0.3, +ins.zoom));
     for (const [i, it] of items.entries()) {
-      const st = fs.statSync(it);
-      const photo = media.kindOf(it) === 'image';
-      const last = i === items.length - 1;
-      const key = hash({ v: 2, it, size: st.size, i, L, W, H, fps, crf: prof.crf, song: song || null, at: +(songIn + i * L).toFixed(3), last, n: items.length });
-      const out = path.join(cache, 'ins-' + key + '.mkv');
-      if (!fs.existsSync(out)) {
-        this.onProgress({ stage: `${ins.name || 'Insert'}: ${i + 1} of ${items.length}`, pct: 0.85 });
-        let vf;
+      const src = await this.rotated(it, cache);
+      const photo = media.kindOf(src) === 'image';
+      const first = i === 0, last = i === items.length - 1;
+      const own = !photo && !song && (await media.probe(src)).hasAudio;
+      const key = hash({ v: 3, src, size: fs.statSync(src).size, i, L, W, H, fps, crf: prof.crf, zoom, first, last, own, fin: ins.fadeIn !== false, fout: ins.fadeOut !== false, fit: it.fit || ins.itemFit || 'fill' });
+      this.onProgress({ stage: `${ins.name || 'Insert'}: ${i + 1} of ${items.length}`, pct: 0.85 });
+      await piece('ins-' + key, L, async tmp => {
+        // fit at twice the size, then one constant push-in, scaled down every frame
+        // (smooth, unlike zoompan's whole-pixel steps)
+        const fit = await fitFilter(src, W * 2, H * 2, it.fit || ins.itemFit || 'fill');
+        const zw = `2*trunc(${W}*(1+${zoom}*n/${frames})/2)`, zh = `2*trunc(${H}*(1+${zoom}*n/${frames})/2)`;
+        const fades = [first && ins.fadeIn !== false ? 'fade=t=in:st=0:d=1' : null, last && ins.fadeOut !== false ? `fade=t=out:st=${Math.max(0, L - 2).toFixed(3)}:d=${Math.min(2, L).toFixed(3)}` : null].filter(Boolean);
+        const vf = [fit, 'setsar=1', `fps=${fps}`, photo ? null : `tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}`, `scale=w='${zw}':h='${zh}':eval=frame`, `crop=${W}:${H}`, ...fades, 'format=yuv420p'].filter(Boolean).join(',');
         const args = ['-y'];
-        if (photo) {
-          const fit = await fitFilter(it, W * 2, H * 2);
-          // slow push-in, alternating direction so it doesn't feel mechanical
-          const z = i % 2 ? `1.08-0.08*on/${frames}` : `1+0.08*on/${frames}`;
-          vf = `${fit},setsar=1,zoompan=z='${z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${W}x${H}:fps=${fps},format=yuv420p`;
-          args.push('-i', it);
-        } else {
-          vf = `${await fitFilter(it, W, H)},setsar=1,fps=${fps},tpad=stop_mode=clone:stop_duration=${L.toFixed(3)},format=yuv420p`;
-          args.push('-t', L.toFixed(4), '-i', it);
-        }
-        const own = !photo && !song && (await media.probe(it)).hasAudio;
-        if (song) args.push('-ss', (songIn + i * L).toFixed(4), '-t', L.toFixed(4), '-i', song);
-        else if (!own) args.push('-f', 'lavfi', '-t', L.toFixed(4), '-i', 'anullsrc=r=48000:cl=stereo');
-        const fadeIn = i === 0 ? ',afade=t=in:st=0:d=1' : '', fadeOut = last ? `,afade=t=out:st=${Math.max(0, L - Math.min(3, L)).toFixed(3)}:d=${Math.min(3, L).toFixed(3)}` : '';
-        args.push('-filter_complex', `[0:v]${vf}[v];[${own ? 0 : 1}:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,apad,atrim=0:${L.toFixed(4)}${fadeIn}${fadeOut}[a]`,
-          '-map', '[v]', '-map', '[a]', '-frames:v', String(frames), '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', '-map_metadata', '-1', 'ins.tmp.mkv');
+        if (photo) args.push('-loop', '1', '-framerate', String(fps), '-t', L.toFixed(4), '-i', src);
+        else args.push('-t', L.toFixed(4), '-i', src);
+        if (!own) args.push(...silent(L));
+        args.push('-filter_complex', `[0:v]${vf}[v];[${own ? 0 : 1}:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,apad,atrim=0:${L.toFixed(4)}[a]`,
+          '-map', '[v]', '-map', '[a]', '-frames:v', String(frames), ...enc, tmp);
         await this.ff(args, cache, L);
-        fs.renameSync(path.join(cache, 'ins.tmp.mkv'), out);
-      }
-      files.push(out);
+      });
     }
-    return { files, length: L * items.length };
+    // the song starts under the black gap and runs to the end of the last picture
+    const songLen = length;
+    return { files, length, song: song ? { src: song, at: startAt, in: Math.max(0, songIn), len: songLen, fromTalk: !!ins.songFromTalk, level: ins.level == null ? 0.8 : +ins.level } : null };
+  }
+
+  // a picture turned upright (rot = 90, 180 or 270 degrees clockwise), cached
+  async rotated(it, cache) {
+    const r = ((+it.rot || 0) % 360 + 360) % 360;
+    if (!r) return it.path;
+    const ext = media.kindOf(it.path) === 'image' ? '.jpg' : '.mp4';
+    const out = path.join(cache, 'rot-' + hash({ p: it.path, s: fs.statSync(it.path).size, r }) + ext);
+    if (!fs.existsSync(out)) {
+      const vf = r === 90 ? 'transpose=1' : r === 270 ? 'transpose=2' : 'hflip,vflip';
+      await this.ff(['-y', '-i', it.path, '-vf', vf, ...(ext === '.jpg' ? ['-q:v', '2', '-frames:v', '1'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-c:a', 'copy']), path.basename(out) + '.tmp' + ext], cache);
+      fs.renameSync(path.join(cache, path.basename(out) + '.tmp' + ext), out);
+    }
+    return out;
   }
 
   // Fundraiser end card: dark background, title, note, short link and a QR code.
@@ -351,4 +435,4 @@ async function gradeStill(dir, project, { clip, time }, g, out) {
   return out;
 }
 
-module.exports = { Builder, PROFILES, gradeStill, endCardLength, pieces };
+module.exports = { Builder, PROFILES, gradeStill, endCardLength, pieces, insertItems, songPosAtEnd, fitFilter };

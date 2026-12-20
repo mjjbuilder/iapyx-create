@@ -122,8 +122,8 @@ async function test(settings) {
 const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(1).padStart(4, '0')}`; };
 
 const num = { type: 'number' };
-const BROLL_ITEM = { type: 'object', additionalProperties: false, required: ['at', 'dur', 'id', 'srcIn', 'why'],
-  properties: { at: { type: 'number' }, dur: { type: 'number' }, id: { type: 'string' }, srcIn: { type: 'number' }, why: { type: 'string' } } };
+const BROLL_ITEM = { type: 'object', additionalProperties: false, required: ['at', 'dur', 'id', 'srcIn', 'fit', 'why'],
+  properties: { at: { type: 'number' }, dur: { type: 'number' }, id: { type: 'string' }, srcIn: { type: 'number' }, fit: { type: 'string', enum: ['fill', 'whole'] }, why: { type: 'string' } } };
 const CUE_ITEM = { type: 'object', additionalProperties: false, required: ['track', 'at', 'end', 'trackIn', 'level', 'fadeIn', 'fadeOut', 'why'],
   properties: { track: { type: 'integer' }, at: num, end: num, trackIn: num, level: num, fadeIn: num, fadeOut: num, why: { type: 'string' } } };
 const REVISE_SCHEMA = {
@@ -154,7 +154,7 @@ What you can change:
 - grade: the color look for the whole video. Every value runs -100..100 (vignette 0..100), 0 means unchanged. exposure, contrast, saturation (-100 = black and white), warmth (+ warmer/orange, - cooler/blue), tint (+ magenta, - green), shadows, highlights, vignette. Make moderate moves (10 to 25) unless the note asks for a big change.
 - musicMix: volume 0..100 (music level under the voice; 18 is a typical bed), duck (lower music while talking), fadeIn/fadeOut seconds, mute: preview-time ranges [{start,end}] where music is silent. Mute times refer to the NEW edit's timeline, so recompute them after you change segments.
 
-- broll: cutaways that cover the talking head while the voice keeps playing. Each is {at: preview second where it starts, dur: seconds (2 to 8), id: a clip id from the footage catalog, srcIn: second inside that clip to start from, why}. Return the full list you want (keep the ones that still fit, with their current at/id/srcIn; drop or replace the ones a note objects to). If there is no catalog, return the current list unchanged. B-roll positions are in NEW edit time, so recompute them if you change segments.
+- broll: cutaways that cover the talking head while the voice keeps playing (their own sound is never used). Each is {at: preview second where it starts, dur: seconds (2 to 8), id: a clip id from the footage catalog, srcIn: second inside that clip to start from, fit: "fill" (fills the frame, may crop the edges) or "whole" (shows all of it with black bars; use when a note says something important is cut off, or for tall photos of faces), why}. Each b-roll clip keeps its own natural color; the grade only applies to the talking head. Return the full list you want (keep the ones that still fit, with their current at/id/srcIn; drop or replace the ones a note objects to). If there is no catalog, return the current list unchanged. B-roll positions are in NEW edit time, so recompute them if you change segments.
 - cues: the music score. Each cue plays song number "track" from trackIn seconds (into the song) over at..end of the video (preview seconds), at level 0-150 percent of musicMix.volume, with fadeIn/fadeOut seconds. Return the full list. If the current score is empty, return [] and use musicMix (the songs then simply play in order). If a note asks for a different song or a different part of a song somewhere, change the cues; song shapes (energy, sections) are listed under Music tracks. Cue times are in NEW edit time.
 
 You cannot hear the audio or see the picture. You only know the notes, the timing, the clip names and the measured song shapes. If a note needs something you can't do (new footage, captions, a song he hasn't added, text on screen), mark it done=false and say briefly why in reply. Replies are one short sentence each, written to the creator. summary is one or two sentences on what changed.`;
@@ -196,7 +196,7 @@ Music tracks (number: shape):
 ${tracks.length ? tracks.map((t, i) => `${i}. ${t.profile}`).join('\n') : 'none'}
 Current score (cues): ${JSON.stringify(cues)}
 ${lines.length ? `\nWhat is said, with preview times:\n${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}\n` : ''}
-Current b-roll: ${JSON.stringify(placements.map(b => ({ at: b.at, dur: b.dur, id: b.lib, srcIn: b.srcIn, why: b.why })))}
+Current b-roll: ${JSON.stringify(placements.filter(b => !b.custom).map(b => ({ at: b.at, dur: b.dur, id: b.lib, srcIn: b.srcIn, fit: b.fit || 'fill', why: b.why })))}${placements.some(b => b.custom) ? `\nPinned b-roll he added himself (stays as is; don't put other b-roll over these spans): ${JSON.stringify(placements.filter(b => b.custom).map(b => ({ at: b.at, dur: b.dur, what: b.why })))}` : ''}
 
 Notes to address:
 ${JSON.stringify(noteList, null, 1)}
@@ -217,7 +217,7 @@ const BROLL_SYSTEM = `You pick b-roll for a creator's talking-head YouTube video
 
 Pick clips that show what he is talking about at that moment: the places, people, projects and events he mentions. Prefer clips whose date fits the time he is describing. Good b-roll is specific; skip generic matches. Leave the talking head on screen for emotional moments, direct address to the viewer, and the first 10 seconds. Don't cover more than about a third of the video in total. Don't use the same clip twice unless you start from a different part of it. Avoid clips marked shaky, dark, blurry or accidental.
 
-Each pick: at = preview second where it starts (at the start of the words it illustrates), dur = 2 to 8 seconds, id = clip id from the catalog, srcIn = second inside the clip to start from (stay within its length), why = a few words on what it shows and which line it goes with. summary: one or two sentences for the creator.
+Each pick: at = preview second where it starts (at the start of the words it illustrates), dur = 2 to 8 seconds, id = clip id from the catalog, srcIn = second inside the clip to start from (stay within its length), fit = "fill" (fills the frame) or "whole" (all of it with black bars), why = a few words on what it shows and which line it goes with. summary: one or two sentences for the creator.
 
 Footage catalog, one clip per line: id | date | seconds (or photo) | description | tags | quality problems if any. A photo can be used as a still for 2 to 6 seconds (srcIn 0).`;
 
@@ -251,7 +251,7 @@ async function matchBroll(settings, p, lines, catalog, { existing = [], ask: ext
 
 What he says, with preview times (seconds):
 ${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}
-${existing.length ? `\nB-roll already placed (keep these unless the request says otherwise; add around them): ${JSON.stringify(existing.map(b => ({ at: b.at, dur: b.dur, id: b.lib, why: b.why })))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
+${existing.length ? `\nB-roll already placed (keep these unless the request says otherwise; add around them): ${JSON.stringify(existing.filter(b => !b.custom).map(b => ({ at: b.at, dur: b.dur, id: b.lib, fit: b.fit || 'fill', why: b.why })))}\n` : ''}${existing.some(b => b.custom) ? `Pinned (his own, leave these spans alone): ${JSON.stringify(existing.filter(b => b.custom).map(b => ({ at: b.at, dur: b.dur })))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
 Return the complete b-roll list.`;
   return ask(settings, { system: BROLL_SYSTEM + '\n' + catalogText(catalog), prompt, schema: BROLL_SCHEMA, effort: 'high' });
 }

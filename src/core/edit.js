@@ -285,7 +285,7 @@ function anchorAt(p, t) { const l = locate(p, t); return l ? { clip: l.segment.c
 
 // B-roll from Claude: [{at (preview s), dur, id (catalog id), srcIn, why}] -> anchored entries.
 function anchorBroll(p, items, catalog) {
-  const out = [];
+  const out = (p.broll || []).filter(b => b.custom);  // his own clips stay
   for (const it of items || []) {
     const c = catalog.find(x => x.id === it.id);
     if (!c) continue;
@@ -293,7 +293,7 @@ function anchorBroll(p, items, catalog) {
     if (!a) continue;
     const dur = Math.max(1, Math.min(+it.dur || 3, 12, c.dur || 12));
     const srcIn = Math.max(0, Math.min(+it.srcIn || 0, Math.max(0, (c.dur || dur) - dur)));
-    out.push({ id: 'b' + Math.random().toString(36).slice(2, 8), clip: a.clip, t: a.t, dur: round(dur), src: c.path, srcIn: c.photo ? 0 : round(srcIn), lib: c.id, why: String(it.why || '').slice(0, 200), desc: c.desc, ...(c.photo ? { photo: true } : {}) });
+    out.push({ id: 'b' + Math.random().toString(36).slice(2, 8), clip: a.clip, t: a.t, dur: round(dur), src: c.path, srcIn: c.photo ? 0 : round(srcIn), lib: c.id, why: String(it.why || '').slice(0, 200), desc: c.desc, ...(c.photo ? { photo: true } : {}), ...(it.fit === 'whole' ? { fit: 'whole' } : {}) });
   }
   return out;
 }

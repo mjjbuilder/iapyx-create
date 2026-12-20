@@ -645,7 +645,7 @@ const layerView = async (el, stg) => {
       <span class="small">End</span><button class="ghost tiny" data-fine="dOut:-0.1" title="End 0.1 s earlier">◀ 0.1</button><button class="ghost tiny" data-fine="dOut:0.1" title="End 0.1 s later">0.1 ▶</button>` : ''}
       ${twoCams && is('angles') ? `<button class="ghost tiny" data-fine="angle:${side ? 'main' : 'side'}">${side ? 'Use main camera' : 'Use other angle'}</button>` : ''}
       ${is('main') ? `<button class="ghost tiny" data-fine="remove:1" title="Cut this part out">Remove part</button>` : ''}
-      ${is('footage') ? `<button class="ghost tiny" id="r-bhere" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''} title="Claude picks clips from your footage library that match what you say in this part">Add b-roll here</button>` : ''}
+      ${is('footage') ? `<button class="ghost tiny" id="r-bhere" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''} title="Claude picks clips from your footage library that match what you say in this part">Add b-roll here</button><button class="ghost tiny" id="r-bown" ${working ? 'disabled' : ''} title="Put a video or photo of yours (e.g. a screen recording) over the talking from here">Add my own clip here</button>` : ''}
       ${is('touches') ? `<label class="small">Comes in with <select id="r-tin">${Object.entries(TIN).map(([k, l]) => `<option value="${k}" ${((sg.fx || {}).tin || 'cut') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="small">Zoom <select id="r-zoom">${[0, 8, 12, 20, 30].map(z => `<option value="${z}" ${((sg.fx || {}).zoom || 0) === z ? 'selected' : ''}>${z ? z + '%' : 'none'}</option>`).join('')}</select></label>` : ''}</div>`;
     $$('[data-fine]', el).forEach(b => { b.onclick = async () => {
@@ -656,6 +656,10 @@ const layerView = async (el, stg) => {
     const setFx = async ch => { try { S.reviewT = now(); adopt(await call('edit:segment', S.dir, partIdx, { fx: ch })); toast('Changed. Update the preview to see it (Undo goes back).'); render(); } catch (e) { toast(cleanErr(e), true); } };
     if ($('#r-tin', el)) $('#r-tin', el).onchange = e => setFx({ tin: e.target.value });
     if ($('#r-zoom', el)) $('#r-zoom', el).onchange = e => setFx({ zoom: +e.target.value });
+    if ($('#r-bown', el)) $('#r-bown', el).onclick = async () => {
+      const [file] = await call('dialog:files', 'A video or photo to show here', ['video', 'image']); if (!file) return;
+      try { S.reviewT = now(); adopt(await call('broll:addFile', S.dir, { file, at: now() })); toast('Added from here. Update the preview to see it.'); render(); } catch (e) { toast(cleanErr(e), true); }
+    };
     const bh = $('#r-bhere', el);
     if (bh) bh.onclick = () => findBroll(`Add 1 or 2 b-roll clips between ${fmt(a)} and ${fmt(a + segLen(sg))} (part ${i + 1}) that match what I say there. Keep all the b-roll already placed.` + ($('#r-bask', el) && $('#r-bask', el).value.trim() ? ' Also: ' + $('#r-bask', el).value.trim() : ''));
   };
@@ -812,6 +816,11 @@ function insertsCard(box, working) {
       <button class="ghost tiny" data-imove="${i}" ${i ? '' : 'disabled'} title="Play earlier">↑</button></div>`).join('') || '<p class="small muted">None yet.</p>'}</div>
     <button class="ghost tiny" id="i-new" style="margin-top:6px" ${working ? 'disabled' : ''}>New insert</button>
     ${sel ? `<hr><label class="block">Name<input id="i-name" value="${esc(sel.name || '')}"></label>
+      <label class="block" style="margin-top:6px">Kind<select id="i-kind"><option value="slides" ${sel.kind !== 'card' ? 'selected' : ''}>Pictures over a song</option><option value="card" ${sel.kind === 'card' ? 'selected' : ''}>One picture with words</option></select></label>
+      ${sel.kind === 'card' ? `<label class="block" style="margin-top:6px">Words<input id="i-text" value="${esc(sel.text || '')}" placeholder="e.g. In loving memory of ..."></label>
+        <label class="block">Under it<input id="i-sub" value="${esc(sel.sub || '')}" placeholder="e.g. dates"></label>
+        <label class="block">Seconds on screen<input id="i-hold" type="number" min="3" step="1" value="${+sel.hold || 7}"></label>` : ''}
+      ${sel.instruction ? `<p class="small muted" style="margin:6px 0 0">Claude picked these for: ${esc(sel.instruction)}. Notes on this part let it pick again.</p>` : ''}
       <label style="margin-top:6px"><input type="checkbox" id="i-on" ${sel.off ? '' : 'checked'}> Use it in the video</label>
       <div class="row" style="margin-top:8px;align-items:center"><span class="small">Photos and clips from</span>
         <select id="i-src"><option value="folder" ${sel.source !== 'library' ? 'selected' : ''}>a folder</option><option value="library" ${sel.source === 'library' ? 'selected' : ''}>my footage library (search)</option></select></div>
@@ -832,11 +841,13 @@ function insertsCard(box, working) {
   const showItems = () => {
     const it = sel.items || [];
     $('#i-thumbs', box).innerHTML = it.length ? `<div class="small muted" style="width:100%;margin-bottom:4px">${it.length} item${it.length === 1 ? '' : 's'}, in this order</div>` +
-      it.slice(0, 200).map((f, i) => /\.(jpe?g|png|webp|bmp|tiff?|gif)$/i.test(f) ? `<img src="${api.fileUrl(f)}" data-idrop="${i}" style="width:72px;height:48px;object-fit:cover;border-radius:4px;margin:2px;cursor:pointer" title="${esc(base(f))} (click to drop)">` : `<span class="pill" data-idrop="${i}" title="${esc(f)} (click to drop)">${esc(base(f))}</span>`).join('') : '<span class="muted">Nothing loaded yet.</span>';
+      it.slice(0, 200).map(x => (typeof x === 'string' ? x : x.path)).map((f, i) => /\.(jpe?g|png|webp|bmp|tiff?|gif)$/i.test(f) ? `<img src="${api.fileUrl(f)}" data-idrop="${i}" style="width:72px;height:48px;object-fit:cover;border-radius:4px;margin:2px;cursor:pointer" title="${esc(base(f))} (click to drop)">` : `<span class="pill" data-idrop="${i}" title="${esc(f)} (click to drop)">${esc(base(f))}</span>`).join('') : '<span class="muted">Nothing loaded yet.</span>';
     $$('[data-idrop]', box).forEach(im => { im.onclick = () => { sel.items.splice(+im.dataset.idrop, 1); changed(); showItems(); }; });
   };
   showItems();
   $('#i-name', box).onchange = e => { sel.name = e.target.value.trim(); changed(); render(); };
+  $('#i-kind', box).onchange = e => { sel.kind = e.target.value; changed(); render(); };
+  if ($('#i-text', box)) { $('#i-text', box).onchange = e => { sel.text = e.target.value; changed(); }; $('#i-sub', box).onchange = e => { sel.sub = e.target.value; changed(); }; $('#i-hold', box).onchange = e => { sel.hold = Math.max(3, +e.target.value || 7); changed(); }; }
   $('#i-on', box).onchange = e => { sel.off = !e.target.checked; changed(); render(); };
   $('#i-src', box).onchange = e => { sel.source = e.target.value; changed(); $('#i-folderrow', box).style.display = e.target.value === 'library' ? 'none' : ''; $('#i-queryrow', box).style.display = e.target.value === 'library' ? '' : 'none'; };
   $('#i-browse', box).onclick = async () => { const d = await call('dialog:folder', 'Folder with the photos or clips', sel.folder || undefined); if (d) { $('#i-folder', box).value = d; sel.folder = d; changed(); } };

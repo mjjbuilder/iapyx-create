@@ -13,6 +13,7 @@ const archive = require('../core/archive');
 const transcript = require('../core/transcript');
 const musicfeat = require('../core/musicfeat');
 const multicam = require('../core/multicam');
+const inserts = require('../core/inserts');
 const { Library } = require('../core/library');
 const { Builder, PROFILES, gradeStill, endCardLength } = require('../core/build');
 
@@ -38,6 +39,20 @@ app.whenReady().then(() => {
   settings.init(app.getPath('userData'));
   lib = new Library(settings.dir);
   createWindow();
+  // Headless jobs for running from a terminal on his PC (Remote Control), then quit:
+  //   IAPYX_TOUR=out.mp4 IAPYX_PROJECT=dir   the app records itself going through its pages
+  //   IAPYX_ADD_BROLL='{json}' IAPYX_PROJECT=dir   adds his own clip as b-roll, rebuilds the preview
+  //   IAPYX_REVISE=dir   revise from every open note (Final review), rebuilds the preview
+  if (process.env.IAPYX_TOUR) win.webContents.once('did-finish-load', () => tour(process.env.IAPYX_PROJECT, process.env.IAPYX_TOUR).catch(e => console.error(e)).finally(() => app.quit()));
+  const headless = async (name, fn) => {
+    const state = { cancelled: false };
+    const progress = x => console.log(`[${name}] ${Math.round((x.pct || 0) * 100)}% ${x.stage || ''}`);
+    try { const r = await fn(progress, state); console.log(`[${name}] done: ${r && r.summary ? r.summary : 'ok'}`); }
+    catch (e) { console.error(`[${name}] failed: ${e.message}`); process.exitCode = 1; }
+    app.quit();
+  };
+  if (process.env.IAPYX_ADD_BROLL) headless('add', async (progress, state) => { await addOwnBroll(process.env.IAPYX_PROJECT, JSON.parse(process.env.IAPYX_ADD_BROLL)); return preview(process.env.IAPYX_PROJECT, load(process.env.IAPYX_PROJECT), progress, state); });
+  if (process.env.IAPYX_REVISE) headless('revise', (progress, state) => reviseRun(process.env.IAPYX_REVISE, null, progress, state));
   // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_PROJECT=dir IAPYX_STAGE=review] captures the window and quits.
   if (process.env.IAPYX_SCREENSHOT) {
     win.webContents.on('console-message', (_e, _level, msg) => console.log('[renderer]', msg));
@@ -56,6 +71,44 @@ app.whenReady().then(() => {
   }
 });
 app.on('window-all-closed', () => app.quit());
+
+// A screen recording of the app itself: open the project, step through the pages, end on
+// Final review with the preview playing. Frames are grabbed from the window (no screen
+// capture needed) and made into a 30 fps video.
+async function tour(dir, out) {
+  const js = s => win.webContents.executeJavaScript(s);
+  await new Promise(r => setTimeout(r, 1200));
+  if (dir) await js(`openProject(${JSON.stringify(dir)})`);
+  const frames = path.join(path.dirname(out), 'tour-frames');
+  fs.rmSync(frames, { recursive: true, force: true });
+  fs.mkdirSync(frames, { recursive: true });
+  const FPS = 10;
+  let n = 0, busy = false;
+  const grab = setInterval(async () => {
+    if (busy) return; busy = true;
+    try { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(frames, String(n++).padStart(5, '0') + '.jpg'), img.toJPEG(88)); } catch { /* skip */ }
+    busy = false;
+  }, 1000 / FPS);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const pages = (process.env.IAPYX_TOUR_PAGES || 'title,script,footage,library,color,l1,l2,l3,l4').split(',');
+  const each = +(process.env.IAPYX_TOUR_EACH || 2000);
+  for (const pg of pages) {
+    await js(`go(${JSON.stringify(pg)})`);
+    await wait(each * 0.45);
+    await js(`(() => { const m = document.querySelector('#main'); if (m) m.scrollTo({ top: Math.min(m.scrollHeight, 360), behavior: 'smooth' }); })()`);
+    await wait(each * 0.55);
+  }
+  await js(`go('review')`);
+  await wait(600);
+  const at = +(process.env.IAPYX_TOUR_AT || 0);
+  await js(`(() => { const v = document.querySelector('#r-video'); if (v) { v.muted = true; v.currentTime = ${at}; v.play(); } })()`);
+  await wait(+(process.env.IAPYX_TOUR_END || 8000));
+  clearInterval(grab);
+  await wait(300);
+  await media.ffmpeg(['-y', '-framerate', String(FPS), '-i', path.join(frames, '%05d.jpg'), '-vf', 'fps=30,scale=1920:-2,format=yuv420p', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', out]);
+  fs.rmSync(frames, { recursive: true, force: true });
+  console.log('[tour] saved ' + out);
+}
 
 const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
 const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args));
@@ -329,43 +382,65 @@ handle('edit:angles', dir => job('assemble', async (progress, state) => {
 }));
 handle('edit:undo', dir => locked(dir, () => { const p = load(dir); edit.undo(p); return save(dir, p); }));
 
-handle('edit:revise', (dir, layer) => job('revise', async (progress, state) => {
+// Revise from notes. Notes about the inserts (the ending) go to Claude's insert editor,
+// which can pick, check and order pictures; the rest go to the main revision.
+async function reviseRun(dir, layer, progress, state) {
   const s = settings.get();
   const { project: p0, docs } = project.open(dir);
   const open = p0.notes.filter(n => n.resolvedIn == null && (!layer || n.layer === layer));
   if (!open.length) throw new Error('No open notes to revise from.');
   if (p0.previewRevision !== p0.revision) throw new Error('The preview is out of date. Build the preview first so the note times match what you watched.');
   progress({ stage: `Claude is reading ${open.length} note${open.length > 1 ? 's' : ''}…`, pct: 0.05 });
-  const tr = transcript.load(dir, p0);
-  const lines = Object.keys(tr).length ? transcript.linesForEdit(p0, tr) : [];
-  const catalog = lib.catalog({ exclude: [p0.footageFolder].filter(Boolean) });
   const tracks = await trackProfiles(dir, p0);
-  const total0 = edit.totalLength(p0);
   state.cancel = () => claude.cancelAll();
-  const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0), tracks, cues: cuesForClaude(p0, tracks, total0), layer });
+  // 1. the inserts
+  let ins = { summary: '', handled: [] }, newInserts = null;
+  if (!layer || layer === 'footage') {
+    const pI = JSON.parse(JSON.stringify(p0));
+    ins = await inserts.revise(dir, pI, open, { settings: s.claude, lib, tracks, onProgress: x => progress({ stage: x.stage, pct: 0.05 + (x.pct || 0) * 0.4 }), isCancelled: () => state.cancelled });
+    if (ins.handled.length || ins.summary) newInserts = pI.inserts;
+  }
   if (state.cancelled) throw new Error('Cancelled');
+  const handledIds = new Set(ins.handled.map(n => n.id));
+  const rest = open.filter(n => !handledIds.has(n.id));
+  // 2. everything else
+  let r = null;
+  const catalog = lib.catalog({ exclude: [p0.footageFolder].filter(Boolean) });
+  if (rest.length) {
+    progress({ stage: `Claude is revising from ${rest.length} note${rest.length > 1 ? 's' : ''}…`, pct: 0.45 });
+    const tr = transcript.load(dir, p0);
+    const lines = Object.keys(tr).length ? transcript.linesForEdit(p0, tr) : [];
+    const total0 = edit.totalLength(p0);
+    r = await claude.revise(s.claude, p0, rest, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0), tracks, cues: cuesForClaude(p0, tracks, total0), layer });
+    if (state.cancelled) throw new Error('Cancelled');
+  }
+  const summary = [ins.summary, r && r.summary].filter(Boolean).join(' ');
   const p = await locked(dir, () => {
     const p = load(dir);
     if (p.revision !== p0.revision) throw new Error('The edit changed while Claude was working. Press Revise again.');
-    const e = edit.validateEdit(p, r);
     edit.snapshot(p, 'Before revising from notes');
-    if (layer === 'angles' || layer === 'footage') { e.grade = p.grade; e.musicMix = p.musicMix; }
-    if (layer === 'footage') e.segments = p.segments;
-    Object.assign(p, e);
-    if (catalog.length && Array.isArray(r.broll)) p.broll = edit.anchorBroll(p, r.broll, catalog);
-    if (layer !== 'angles' && layer !== 'footage' && Array.isArray(r.cues) && ((p.musicPlan || []).length || r.cues.length)) p.musicPlan = edit.anchorCues(p, r.cues, tracks);
+    if (r) {
+      const e = edit.validateEdit(p, r);
+      if (layer === 'angles' || layer === 'footage') { e.grade = p.grade; e.musicMix = p.musicMix; }
+      if (layer === 'footage') e.segments = p.segments;
+      Object.assign(p, e);
+      if (catalog.length && Array.isArray(r.broll)) p.broll = edit.anchorBroll(p, r.broll, catalog);
+      if (layer !== 'angles' && layer !== 'footage' && Array.isArray(r.cues) && ((p.musicPlan || []).length || r.cues.length)) p.musicPlan = edit.anchorCues(p, r.cues, tracks);
+    }
+    if (newInserts) p.inserts = newInserts;
     p.revision++;
-    for (const a of r.notes || []) {
+    for (const a of [...ins.handled.map(n => ({ id: n.id, reply: n.reply, done: true })), ...((r && r.notes) || [])]) {
       const n = p.notes.find(x => x.id === a.id);
       if (!n) continue;
       n.reply = a.reply;
       if (a.done) n.resolvedIn = p.revision;
     }
-    p.lastRevision = { at: new Date().toISOString(), summary: r.summary, revision: p.revision };
+    p.lastRevision = { at: new Date().toISOString(), summary, revision: p.revision };
     return save(dir, p);
   });
-  return { summary: r.summary, ...(await preview(dir, p, progress, state, 0.3)) };
-}));
+  return { summary, ...(await preview(dir, p, progress, state, 0.6)) };
+}
+handle('edit:revise', (dir, layer) => job('revise', (progress, state) => reviseRun(dir, layer, progress, state)));
 
 handle('claude:titles', dir => { const { project: p, docs } = project.open(dir); return claude.titles(settings.get().claude, p, docs['script.md'] || '', docs['brief.md'] || ''); });
 handle('claude:scriptNotes', dir => job('notes', async () => { const { project: p, docs } = project.open(dir); return claude.scriptNotes(settings.get().claude, p, docs['script.md'] || ''); }));
@@ -587,6 +662,27 @@ handle('touches:suggest', (dir, request, fromNotes) => job('touches', async (pro
   });
   return { summary: r.summary, ...(await preview(dir, p, progress, state, 0.3)) };
 }));
+// His own clip (e.g. a screen recording) as b-roll, at a preview time or at a moment of
+// the talking head (clip + source second). It's pinned: Claude works around it.
+async function addOwnBroll(dir, o) {
+  if (!o.file || !fs.existsSync(o.file)) throw new Error('Pick a video or photo file.');
+  const info = await media.probe(o.file).catch(() => ({}));
+  const photo = media.kindOf(o.file) === 'image';
+  return locked(dir, () => {
+    const p = load(dir);
+    const a = o.clip ? { clip: o.clip, t: +o.t } : edit.anchorAt(p, Math.max(0, +o.at || 0));
+    if (!a || !p.clips.some(c => c.id === a.clip)) throw new Error("That moment isn't in the edit.");
+    const dur = Math.max(1, Math.min(+o.dur || (photo ? 5 : info.duration || 8), photo ? 30 : info.duration || 600));
+    edit.snapshot(p, 'Before adding your clip');
+    p.broll = (p.broll || []).filter(b => !(b.custom && b.src === o.file));
+    p.broll.push({ id: 'b' + Math.random().toString(36).slice(2, 8), clip: a.clip, t: edit.round(a.t), dur: edit.round(dur), src: o.file, srcIn: 0,
+      why: String(o.why || path.basename(o.file)).slice(0, 200), desc: String(o.why || path.basename(o.file)), custom: true, fit: o.fit || 'whole', ...(photo ? { photo: true } : {}) });
+    p.revision++;
+    return save(dir, p);
+  });
+}
+handle('broll:addFile', (dir, o) => addOwnBroll(dir, o));
+
 handle('broll:remove', (dir, id) => locked(dir, () => {
   const p = load(dir);
   edit.snapshot(p, 'Before removing b-roll');
