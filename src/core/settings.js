@@ -39,7 +39,7 @@ function get() {
   try { if (file && fs.existsSync(file)) saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* bad file: fall back to defaults */ }
   cache = deepMerge(DEFAULTS, saved);
   // The older version's default footage folders (D:\Footage, E:\Footage) don't exist on
-  // Michael's drives; the real ones are "0 - Footage". Swap them if they're missing.
+  // the author's drives; the real ones are "0 - Footage". Swap them if they're missing.
   if (Array.isArray(saved.footageRoots) && saved.footageRoots.join('|') === 'D:\\Footage|E:\\Footage' && !saved.footageRoots.some(r => fs.existsSync(r))) {
     cache.footageRoots = DEFAULTS.footageRoots;
   }

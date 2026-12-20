@@ -38,7 +38,7 @@ const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}: ${a} vs
   await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'sine=f=440:d=4', song]);
   const footageBefore = fs.statSync(talk).size;
 
-  const dir = path.join(D, 'Michael Video Creation', 'YouTube', 'mjjtech', 'Videos', 'Test Video');
+  const dir = path.join(D, 'Video Creation', 'YouTube', 'my-channel', 'Videos', 'Test Video');
   let { project: p } = project.create(dir, 'Test Video');
   p.footageFolder = path.dirname(shoot);
   await edit.scanFootage(p);
@@ -162,7 +162,7 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   // archive
   const pl = archive.plan(dir, p, S);
   assert.strictEqual(pl.footageDest, path.join(E, 'Footage', '2026-12-18 Talking Head'));
-  assert(pl.projectDest.startsWith(path.join(E, '_Master Backup', 'Michael Video Creation')), pl.projectDest);
+  assert(pl.projectDest.startsWith(path.join(E, '_Master Backup', 'Video Creation')), pl.projectDest);
   assert(!pl.jobs.some(j => j.src.includes('.iapyx')), 'cache not archived');
   const r = await archive.run(dir, p, S);
   assert.strictEqual(r.failed.length, 0);
@@ -302,7 +302,7 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   assert(pxz[0] > 150 && pxz[2] < 90, 'first insert photo is the red one: ' + [...pxz]);
   // a memorial card after it, and an upside-down photo turned upright
   mp.inserts[0].items[0] = { path: path.join(insDir, '1.jpg'), rot: 180 };
-  mp.inserts.push({ id: 'i2', kind: 'card', name: 'Memorial', items: [path.join(insDir, '2.png')], text: 'In loving memory', sub: '1962 - 2025', hold: 4, gap: 1 });
+  mp.inserts.push({ id: 'i2', kind: 'card', name: 'Memorial', items: [path.join(insDir, '2.png')], text: 'In loving memory', sub: '1950 - 2020', hold: 4, gap: 1 });
   const cardB = await new Builder(mcDir, mp).build('preview', path.join(mcDir, '.iapyx', 'card.mp4'));
   near((await media.probe(cardB.file)).duration, edit.totalLength(mp) + 5.5 + 5, 0.3, 'card adds a gap and its hold');
   const { out: pxc } = await media.run(media.ffmpegPath(), ['-v', 'error', '-ss', (edit.totalLength(mp) + 5.5 + 1 + 2).toFixed(2), '-i', cardB.file, '-frames:v', '1', '-vf', 'crop=iw/4:ih/4:iw*3/8:ih/8,scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { binary: true });
@@ -316,7 +316,7 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   insertsMod._setAsk(async (_s, { schema }) => {
     if (schema.required.includes('inserts')) return { summary: 'Rebuilt the ending.', notes: [{ id: 'n1', handled: true, reply: 'Done.' }, { id: 'n2', handled: false, reply: '' }],
       inserts: [{ id: 'i1', kind: 'slides', name: 'Life', pick: true, instruction: 'dad', order: 'age', referenceLast: false, song: 0, songFromTalk: false, gap: 1, fadeIn: true, fadeOut: true, zoom: 0.05, text: '', sub: '', hold: 7, remove: false, drop: [] },
-        { id: 'new1', kind: 'card', name: 'Memorial', pick: true, instruction: 'temple', order: 'keep', referenceLast: false, song: -1, songFromTalk: false, gap: 1, fadeIn: true, fadeOut: true, zoom: 0, text: 'In loving memory', sub: '1962 - 2025', hold: 6, remove: false, drop: [] }] };
+        { id: 'new1', kind: 'card', name: 'Memorial', pick: true, instruction: 'temple', order: 'keep', referenceLast: false, song: -1, songFromTalk: false, gap: 1, fadeIn: true, fadeOut: true, zoom: 0, text: 'In loving memory', sub: '1950 - 2020', hold: 6, remove: false, drop: [] }] };
     if (schema.required.includes('ids')) return { ids: ['id0', 'id1', 'id2', 'id3', 'id4'] };
     // look: green (id1) isn't him; ages make the order yellow, red, white; red's copy is a repeat
     return { items: [{ n: 0, keep: true, rot: 180, age: 30, score: 4, matchesReference: false, why: '' }, { n: 1, keep: false, rot: 0, age: 0, score: 3, matchesReference: false, why: '' },
