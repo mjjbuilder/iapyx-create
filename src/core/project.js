@@ -30,7 +30,8 @@ function emptyProject(name) {
     name,
     workingTitle: '',
     thumbnail: '',
-    footageFolder: '', musicFolder: '', montage: { enabled: false, source: 'folder', folder: '', query: '', photos: [], song: '', songIn: 0, fit: true, perPhoto: 3 },
+    footageFolder: '', musicFolder: '',
+    inserts: [],          // layer 3 full-screen runs after the talking: [{id, name, source, folder, query, items, song, songIn, fit, per}]
     clips: [],            // [{id, src, name, duration, width, height, fps, hasAudio, created}]
     music: [],            // [{src (relative), name, duration}]
     cut: { removePauses: true, pickTakes: true, noiseDb: -35, minPause: 0.6, pad: 0.15 },
@@ -79,6 +80,13 @@ function open(dir) {
     project.music = saved.playlist.filter(t => t.src && fs.existsSync(path.isAbsolute(t.src) ? t.src : path.join(dir, t.src)))
       .map(t => ({ src: t.src, name: t.label || t.title || path.basename(t.src), duration: t.duration || 0 }));
   }
+  // the short-lived photo montage becomes a layer 3 insert
+  if (saved.montage && !saved.inserts) {
+    const m = saved.montage;
+    if ((m.photos || []).length) project.inserts = [{ id: 'ins1', name: 'Photos with a song', source: m.source || 'folder', folder: m.folder || '', query: m.query || '', items: m.photos, song: m.song || '', songIn: +m.songIn || 0, fit: m.fit !== false, per: +m.perPhoto || 3, off: !m.enabled }];
+  }
+  delete project.montage;
+  if (!Array.isArray(project.inserts)) project.inserts = [];
   if (!PROFILE_NAMES.includes(project.render.profile)) project.render.profile = 'YouTube 1080p';
   const docs = Object.fromEntries(TEXT_FILES.map(f => [f, read(dir, f)]));
   return { dir, project, docs };

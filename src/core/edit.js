@@ -167,6 +167,50 @@ function undo(p) {
 }
 
 // Check an edit that came back from Claude before accepting it.
+// Layer 4 touches on one part: how it comes in, and a punch-in zoom.
+const TRANSITIONS = ['cut', 'fade', 'dip', 'flash'];
+function normFx(fx) {
+  if (!fx) return null;
+  const o = {};
+  if (TRANSITIONS.includes(fx.tin) && fx.tin !== 'cut') o.tin = fx.tin;
+  const z = Math.round(+fx.zoom || 0);
+  if (z > 0) o.zoom = Math.min(40, z);
+  if (fx.why) o.why = String(fx.why).slice(0, 200);
+  return o.tin || o.zoom ? o : null;
+}
+
+// Ums and uhs: cut each filler word out of the parts it falls in, using the
+// word timings from the transcript. Returns how many were cut.
+const FILLERS = new Set(['um', 'umm', 'ummm', 'uh', 'uhh', 'uhm', 'uhhm', 'er', 'erm', 'ehm', 'ah', 'ahh', 'hmm', 'hm', 'mm', 'mmm']);
+const isFiller = w => FILLERS.has(String(w).toLowerCase().replace(/[^a-z]/g, ''));
+function removeFillers(p, transcripts, { pad = 0.02 } = {}) {
+  let n = 0;
+  const out = [];
+  for (const s of p.segments) {
+    const t = transcripts[s.clip];
+    const cuts = (t ? t.words : []).filter(w => isFiller(w.w) && w.start >= s.in - 0.05 && w.end <= s.out + 0.05)
+      .map(w => [Math.max(s.in, w.start - pad), Math.min(s.out, w.end + pad)]).sort((a, b) => a[0] - b[0]);
+    if (!cuts.length) { out.push(s); continue; }
+    let t0 = s.in, first = true;
+    const keep = [];
+    for (const [a, b] of cuts) {
+      if (a > t0) keep.push([t0, a]);
+      t0 = Math.max(t0, b); n++;
+    }
+    if (s.out > t0) keep.push([t0, s.out]);
+    for (const [a, b] of keep) {
+      if (b - a < 0.15) continue;
+      const seg = { ...s, in: round(a), out: round(b) };
+      if (!first) delete seg.fx;
+      first = false;
+      out.push(seg);
+    }
+  }
+  if (!out.length) throw new Error('That would leave the video empty.');
+  p.segments = out;
+  return n;
+}
+
 function validateEdit(p, e) {
   if (!e || !Array.isArray(e.segments)) throw new Error('The revision has no segments.');
   const segs = e.segments.map((s, i) => {
@@ -176,6 +220,16 @@ function validateEdit(p, e) {
     if (!(b > a)) throw new Error(`Part ${i + 1} of the revision ends before it starts.`);
     const seg = { clip: s.clip, in: round(a), out: round(b) };
     if (s.angle === 'side' && multicam.sideFor(p, s.clip, seg.in, seg.out)) seg.angle = 'side';
+    // touches (layer 4) and take labels stay with the part they were on
+    let best = null, ov = 0;
+    for (const o of p.segments || []) {
+      if (o.clip !== seg.clip) continue;
+      const x = Math.min(o.out, seg.out) - Math.max(o.in, seg.in);
+      if (x > ov) { ov = x; best = o; }
+    }
+    if (best && best.take != null) seg.take = best.take;
+    const fx = normFx(s.fx || (best && best.fx));
+    if (fx) seg.fx = fx;
     return seg;
   });
   if (!segs.length) throw new Error('The revision would leave the video empty.');
@@ -309,4 +363,4 @@ function takesToSegments(p, picks, transcripts) {
   return segs;
 }
 
-module.exports = { scanMusic, takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };
+module.exports = { normFx, TRANSITIONS, removeFillers, isFiller, scanMusic, takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };

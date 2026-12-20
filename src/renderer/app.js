@@ -20,7 +20,8 @@ const S = { dir: null, project: null, docs: {}, settings: null, stage: 'home', j
 
 const STAGES = [
   ['title', 'Title & thumbnail'], ['script', 'Script'], ['footage', 'Footage & music'], ['color', 'Color'],
-  ['review', 'Review & revise'], ['render', 'Render'], ['archive', 'Archive']
+  ['l1', 'Layer 1: Main'], ['l2', 'Layer 2: Angles'], ['l3', 'Layer 3: Footage'], ['l4', 'Layer 4: Touches'],
+  ['review', 'Final review'], ['render', 'Render'], ['archive', 'Archive']
 ];
 
 function toast(msg, bad) {
@@ -365,8 +366,8 @@ VIEWS.footage = async el => {
         <label class="block">Silence level (dB, lower = only true silence)<input type="number" step="1" max="-10" min="-70" data-p="cut.noiseDb"></label>
       </div></div>
   </div><div>
-    <div class="card"><h3>Music</h3><p class="small muted">Point at a folder with your songs. The app listens to each one (energy, tempo, quiet and big parts) so Claude can match songs to moments on the Review page. Until then they play in order.</p>
-      ${p.music.length ? `<p class="small muted" style="margin:0 0 6px">Tick the songs to use. They play in this order (use ↑ ↓ to change it), or Claude places them when you Match music on the Review page.</p>` : ''}
+    <div class="card"><h3>Music</h3><p class="small muted">Point at a folder with your songs. The app listens to each one (energy, tempo, quiet and big parts) so Claude can match songs to moments on the Layer 1 page. Until then they play in order.</p>
+      ${p.music.length ? `<p class="small muted" style="margin:0 0 6px">Tick the songs to use. They play in this order (use ↑ ↓ to change it), or Claude places them when you Match music on the Layer 1 page.</p>` : ''}
       <div class="list" style="max-height:360px;overflow:auto">${(() => { const used = p.music.filter(m => !m.skip), rest = p.music.filter(m => m.skip); return [...used, ...rest].map(m => { const i = p.music.indexOf(m), u = used.indexOf(m); return `<div class="item ${m.skip ? 'off' : ''}">
         <input type="checkbox" data-muse="${i}" ${m.skip ? '' : 'checked'} title="Use this song">${!m.skip ? `<span class="pill">${u + 1}</span>` : ''}
         <span class="grow">${esc(m.name)}<div class="small muted" data-mfeel="${esc(m.src)}"></div></span><span class="small muted">${clock(m.duration)}</span>
@@ -379,25 +380,8 @@ VIEWS.footage = async el => {
       <label class="block"><span>Music level under your voice: <b id="m-vol">${p.musicMix.volume}</b></span><input type="range" min="0" max="60" step="1" data-p="musicMix.volume"></label>
       <label style="margin-top:8px"><input type="checkbox" data-p="musicMix.duck"> Dip the music while you talk</label>
       <div class="grid2" style="margin-top:8px"><label class="block">Fade in (s)<input type="number" min="0" step="0.5" data-p="musicMix.fadeIn"></label><label class="block">Fade out (s)<input type="number" min="0" step="0.5" data-p="musicMix.fadeOut"></label></div></div>
-    <div class="card"><h3>Photo montage</h3>
-      <label><input type="checkbox" id="pm-on" ${(p.montage || {}).enabled ? 'checked' : ''}> After I finish talking, play a song over a run of photos</label>
-      <div id="pm-body" style="${(p.montage || {}).enabled ? '' : 'display:none'}">
-        <div class="row" style="margin-top:8px;align-items:center"><span class="small">Photos from</span>
-          <select id="pm-src"><option value="folder" ${(p.montage || {}).source !== 'library' ? 'selected' : ''}>a folder</option><option value="library" ${(p.montage || {}).source === 'library' ? 'selected' : ''}>my footage library (search)</option></select></div>
-        <div class="row" id="pm-folderrow" style="margin-top:6px;${(p.montage || {}).source === 'library' ? 'display:none' : ''}"><input id="pm-folder" style="flex:1" placeholder="Folder with the photos" value="${esc((p.montage || {}).folder || '')}"><button class="ghost" id="pm-browse">Browse</button></div>
-        <div class="row" id="pm-queryrow" style="margin-top:6px;${(p.montage || {}).source === 'library' ? '' : 'display:none'}"><input id="pm-query" style="flex:1" placeholder="Search words, e.g. dad, family, fishing" value="${esc((p.montage || {}).query || '')}"></div>
-        <button class="ghost" id="pm-load" style="margin-top:6px">Load photos</button>
-        <div class="thumbs small" id="pm-thumbs" style="margin-top:8px;max-height:220px;overflow:auto"></div>
-        <div class="grid2" style="margin-top:8px">
-          <label class="block">Song<select id="pm-song"><option value="">No song</option>${p.music.map(m => `<option value="${esc(m.src)}" ${(p.montage || {}).song === m.src ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
-          <label class="block">Start the song at (seconds)<input id="pm-in" type="number" min="0" step="1" value="${(p.montage || {}).songIn || 0}"></label>
-        </div>
-        <label style="margin-top:6px"><input type="checkbox" id="pm-fit" ${(p.montage || {}).fit !== false ? 'checked' : ''}> Spread the photos over the rest of the song</label>
-        <label class="block" id="pm-perrow" style="${(p.montage || {}).fit !== false ? 'display:none' : ''}">Seconds per photo<input id="pm-per" type="number" min="1" step="0.5" value="${(p.montage || {}).perPhoto || 3}"></label>
-        <p class="small muted" style="margin:6px 0 0">Each photo gets a slow push-in, and the song plays in full over them (fading out at the end). Songs come from your music list. Update the preview to see it.</p>
-      </div></div>
     <div class="card"><h3>Put it together</h3>
-      <p class="small muted">${p.segments.length ? `Done before: ${p.segments.length} parts, ${clock(editLength(p))}. Doing it again starts the edit over from the footage (your notes stay, and Undo on the Review page brings the old edit back).` : 'Cuts the pauses, joins the clips, lays the music under it, and builds a preview you can watch.'}</p>
+      <p class="small muted">${p.segments.length ? `Done before: ${p.segments.length} parts, ${clock(editLength(p))}. Doing it again starts the edit over from the footage (your notes stay, and Undo on the layer pages brings the old edit back).` : 'Cuts the pauses, joins the clips, lays the music under it, and builds a preview you can watch.'}</p>
       <button id="f-go" ${!p.clips.length || busy ? 'disabled' : ''}>${busyKind('assemble') ? 'Working…' : p.segments.length ? 'Put it together again' : 'Put it together'}</button>
       ${busyKind('assemble') ? progressBar('assemble') : ''}</div>
   </div></div>`;
@@ -455,27 +439,6 @@ VIEWS.footage = async el => {
   $$('[data-mmove]', el).forEach(b => { b.onclick = () => { orderUsed(); const [i0, d] = b.dataset.mmove.split(':').map(Number); const m = p.music[i0] ? p.music[i0] : null;
     const used = p.music.filter(x => !x.skip), u = used.indexOf(m), v = u + d; if (u < 0 || v < 0 || v >= used.length) return;
     [used[u], used[v]] = [used[v], used[u]]; p.music = [...used, ...p.music.filter(x => x.skip)]; saveProject('music'); render(); }; });
-  // photo montage
-  const pm = () => (p.montage = p.montage || { enabled: false, source: 'folder', photos: [], fit: true, perPhoto: 3, songIn: 0 });
-  const showPhotos = () => {
-    const ph = pm().photos || [];
-    $('#pm-thumbs', el).innerHTML = ph.length ? `<div class="small muted" style="width:100%;margin-bottom:4px">${ph.length} photo${ph.length === 1 ? '' : 's'}, in this order. Click one to drop it.</div>` +
-      ph.slice(0, 200).map((f, i) => `<img src="${api.fileUrl(f)}" data-pmdrop="${i}" title="${esc(base(f))} (click to drop)" loading="lazy" style="width:72px;height:48px;object-fit:cover;border-radius:4px;cursor:pointer">`).join('') : '<span class="muted small">No photos loaded yet.</span>';
-    $$('[data-pmdrop]', el).forEach(im => { im.onclick = () => { pm().photos.splice(+im.dataset.pmdrop, 1); saveProject('montage'); showPhotos(); }; });
-  };
-  if ($('#pm-thumbs', el)) showPhotos();
-  $('#pm-on', el).onchange = e => { pm().enabled = e.target.checked; $('#pm-body', el).style.display = e.target.checked ? '' : 'none'; saveProject('montage'); };
-  $('#pm-src', el).onchange = e => { pm().source = e.target.value; saveProject('montage'); $('#pm-folderrow', el).style.display = e.target.value === 'library' ? 'none' : ''; $('#pm-queryrow', el).style.display = e.target.value === 'library' ? '' : 'none'; };
-  $('#pm-browse', el).onclick = async () => { const d = await call('dialog:folder', 'Folder with the photos', pm().folder || p.footageFolder); if (d) { $('#pm-folder', el).value = d; $('#pm-load', el).click(); } };
-  $('#pm-load', el).onclick = async () => {
-    await flushSave();
-    try { adopt(await call('montage:photos', S.dir, { source: $('#pm-src', el).value, folder: $('#pm-folder', el).value.trim().replace(/^"|"$/g, ''), query: $('#pm-query', el).value.trim() }));
-      toast(`${S.project.montage.photos.length} photos loaded`); render(); } catch (e) { toast(cleanErr(e), true); }
-  };
-  $('#pm-song', el).onchange = e => { pm().song = e.target.value; saveProject('montage'); };
-  $('#pm-in', el).onchange = e => { pm().songIn = Math.max(0, +e.target.value || 0); saveProject('montage'); };
-  $('#pm-fit', el).onchange = e => { pm().fit = e.target.checked; $('#pm-perrow', el).style.display = e.target.checked ? 'none' : ''; saveProject('montage'); };
-  $('#pm-per', el).onchange = e => { pm().perPhoto = Math.max(1, +e.target.value || 3); saveProject('montage'); };
   $$('[data-clipcam]', el).forEach(sel => { sel.onchange = async () => { await flushSave(); adopt(await call('footage:clipCamera', S.dir, sel.dataset.clipcam, sel.value)); toast('Saved. Put it together again to use it.'); render(); }; });
   // cameras: with a second camera, cuts switch to it so jumps don't show
   call('footage:groups', S.dir).then(groups => {
@@ -488,7 +451,7 @@ VIEWS.footage = async el => {
   $('#f-go', el).onclick = async () => {
     const run = runJob('footage:rescan', [S.dir]).then(r => { adopt(r); return runJob('edit:assemble', [S.dir]); });
     setTimeout(() => S.stage === 'footage' && render(), 300);
-    try { const r = await run; adopt(r.project); toast(`Put together: ${clock(r.duration)}. Watch it and leave notes.`); go('review'); }
+    try { const r = await run; adopt(r.project); toast(`Put together: ${clock(r.duration)}. Watch it and work through the layers.`); go('l1'); }
     catch { if (S.stage === 'footage') render(); }
   };
 };
@@ -522,7 +485,7 @@ VIEWS.color = async el => {
       <div class="row" style="margin-top:8px"><button class="ghost tiny" id="c-reset">Reset</button></div></div>
     <div class="card"><h3>LUT</h3><p class="small muted">Optional .cube file (for example your camera's log-to-Rec.709 LUT). Applied before the adjustments.</p>
       <div class="row"><span class="small grow" style="flex:1">${g.lut ? esc(base(g.lut)) : '<span class="muted">None</span>'}</span><button class="ghost tiny" id="c-lut">Pick</button>${g.lut ? '<button class="ghost tiny" id="c-nolut">Clear</button>' : ''}</div></div>
-  </div></div>${nextBtn('review', 'Review & revise')}`;
+  </div></div>${nextBtn('l1', 'Layer 1: Main cut & music')}`;
   let t = null, n = 0;
   const still = async which => {
     const r = await call('grade:still', S.dir, S.colorAt, which === 'before' ? {} : p[gKey], which, cam);
@@ -555,62 +518,90 @@ VIEWS.color = async el => {
   };
 };
 
-// ---------- 5. review & revise ----------
-VIEWS.review = async el => {
+// ---------- 5. the edit, in layers, then a final review ----------
+// Layer 1 main cut + voice + music, 2 camera angles, 3 extra footage (b-roll and
+// inserts), 4 touches (transitions, punch-ins). Each layer has its own notes, and
+// Revise only changes that layer. Final review sees and changes everything.
+const LAYERS = {
+  l1: { key: 'main', title: 'Layer 1: Main cut & music', sub: 'The talking and the music. Trim parts, cut ums and uhs, pick the music.', next: ['l2', 'Layer 2: Camera angles'], ph: 'e.g. cut this sentence, music too loud here, start the song later' },
+  l2: { key: 'angles', title: 'Layer 2: Camera angles', sub: 'Which camera shows each part. The sound always comes from the main camera.', next: ['l3', 'Layer 3: Extra footage'], ph: 'e.g. use the side angle for this whole story, stay on main here' },
+  l3: { key: 'footage', title: 'Layer 3: Extra footage', sub: 'B-roll over what you say, and inserts (like photos over a song at the end).', next: ['l4', 'Layer 4: Touches'], ph: 'e.g. show the old house here, less b-roll in this part' },
+  l4: { key: 'touches', title: 'Layer 4: Touches', sub: 'Transitions, punch-in zooms and small finishing touches.', next: ['review', 'Final review'], ph: 'e.g. punch in on this line, fade in from black here' },
+  review: { key: null, title: 'Final review', sub: 'Watch the whole thing. Notes here can change any layer.', next: ['render', 'Render'], ph: 'Note at the current time, e.g. cut this sentence, music too loud here, warmer' }
+};
+const TIN = { cut: 'Cut', fade: 'Fade from black', dip: 'Dip to black', flash: 'White flash' };
+const layerView = async (el, stg) => {
+  const LY = LAYERS[stg], layer = LY.key, is = k => !layer || layer === k;
   const p = S.project;
-  if (!p.segments.length) { el.innerHTML = head('Review & revise', '') + `<div class="card"><p class="muted">Put the video together first.</p><button data-go="footage">Footage & music</button></div>`; return; }
+  if (!p.segments.length) { el.innerHTML = head(LY.title, '') + `<div class="card"><p class="muted">Put the video together first.</p><button data-go="footage">Footage & music</button></div>`; return; }
   const hasPreview = await call('file:exists', S.dir + sep() + '.iapyx' + sep() + 'preview.mp4');
-  const stale = p.previewRevision !== p.revision || S.gradeChanged;
+  const stale = p.previewRevision !== p.revision || S.gradeChanged || S.insChanged;
   const L = editLength(p);
-  const open = p.notes.filter(n => n.resolvedIn == null);
-  const working = busyKind('revise') || busyKind('preview') || busyKind('assemble') || busyKind('broll') || busyKind('score');
+  const mine = p.notes.filter(n => !layer || n.layer === layer);
+  const open = mine.filter(n => n.resolvedIn == null);
+  const working = busyKind('revise') || busyKind('preview') || busyKind('assemble') || busyKind('broll') || busyKind('score') || busyKind('fillers') || busyKind('touches');
   const twoCams = p.clips.some(c => c.camera === 'side');
-  const notes = [...p.notes].sort((a, b) => a.t - b.t);
-  el.innerHTML = head('Review & revise', 'Watch it, leave notes at the moments that need work, then let Claude revise.') + `
+  const notes = [...mine].sort((a, b) => a.t - b.t);
+  const LNAME = { main: 'Layer 1', angles: 'Layer 2', footage: 'Layer 3', touches: 'Layer 4' };
+  el.innerHTML = head(LY.title, LY.sub) + `
   <div class="cols"><div>
     ${stale ? `<div class="card" style="border-color:#4a3f2a"><div class="row"><span class="warn" style="flex:1">The preview is older than the edit${S.gradeChanged ? ' (the look changed)' : ''}. Notes need the current preview so their times line up.</span><button id="r-build" ${working ? 'disabled' : ''}>Update preview</button></div></div>` : ''}
     ${hasPreview ? `<video id="r-video" class="player" controls preload="auto" src="${api.fileUrl(S.dir + sep() + '.iapyx' + sep() + 'preview.mp4')}?v=${p.previewBuilt || 0}"></video>`
       : `<div class="card"><p class="muted">No preview yet.</p><button id="r-build2" ${working ? 'disabled' : ''}>Build preview</button></div>`}
     <div class="scrub" id="r-scrub" title="Click to jump. Each block is one part of the edit.">
-      ${(() => { let a = 0; return p.segments.map((s, i) => { const w = segLen(s) / L * 100; const h = `<div class="seg ${i % 2 ? 'b' : ''} ${s.angle === 'side' ? 'side' : ''}" title="${s.angle === 'side' ? 'Other camera angle' : ''}" style="left:${a / L * 100}%;width:${w}%"></div>`; a += segLen(s); return h; }).join(''); })()}
+      ${(() => { let a = 0; return p.segments.map((s, i) => { const w = segLen(s) / L * 100; const h = `<div class="seg ${i % 2 ? 'b' : ''} ${s.angle === 'side' ? 'side' : ''} ${s.fx ? 'fx' : ''}" title="${s.angle === 'side' ? 'Other camera angle' : ''}${s.fx ? ' ' + (s.fx.tin ? TIN[s.fx.tin] : '') + (s.fx.zoom ? ' zoom ' + s.fx.zoom + '%' : '') : ''}" style="left:${a / L * 100}%;width:${w}%"></div>`; a += segLen(s); return h; }).join(''); })()}
       ${notes.map(n => `<div class="mark ${n.resolvedIn != null ? 'done' : ''}" style="left:${Math.min(100, n.t / L * 100)}%${n.end != null ? `;width:${Math.max(0.4, (n.end - n.t) / L * 100)}%` : ''}" data-seek="${n.t}" title="${esc(n.text)}"></div>`).join('')}
       <div class="sel" id="r-sel" style="display:none"></div><div id="r-blane"></div><div id="r-mlane"></div><div class="head" id="r-head"></div>
     </div>
     <div class="row small muted" style="margin:4px 0 10px"><span id="r-time">0:00.0 / ${fmt(L)}</span><span style="flex:1"></span>
       <span><span class="kbd">N</span> note here <span class="kbd">I</span>/<span class="kbd">O</span> mark start/end <span class="kbd">X</span> cut marked part <span class="kbd">Space</span> play <span class="kbd">J</span>/<span class="kbd">L</span> 5 s</span></div>
     <div class="card" id="r-part"></div>
-    <div class="card"><div class="row top"><textarea id="r-note" rows="2" style="flex:1" placeholder="Note at the current time, e.g. cut this sentence, music too loud here, warmer"></textarea>
+    <div class="card"><div class="row top"><textarea id="r-note" rows="2" style="flex:1" placeholder="${layer ? 'Note for this layer at the current time, ' : ''}${esc(LY.ph)}"></textarea>
       <div style="display:flex;flex-direction:column;gap:6px"><button id="r-add">Add note at <span id="r-at">0:00.0</span></button><button class="ghost tiny" id="r-cut" disabled>Cut marked part</button></div></div>
       <p class="small muted" id="r-mark" style="margin:6px 0 0">Tip: press I and O to mark a stretch, then your note covers that stretch, or press X to cut it right away.</p></div>
   </div><div>
-    <div class="card"><h3>B-roll <span class="pill">${(p.broll || []).length}</span></h3>
+    ${layer === 'footage' ? `<div class="card"><h3>B-roll <span class="pill">${(p.broll || []).length}</span></h3>
       <p class="small muted">Clips from your footage library that cover the talking head while you keep talking. Find b-roll fills the whole video; Add b-roll here (under the video) fills just the part you're on.</p>
       <div class="list" id="r-broll" style="max-height:32vh;overflow:auto"></div>
       <input id="r-bask" style="width:100%;margin:6px 0" placeholder="Optional: what you want, e.g. more drone footage, nothing in the first minute">
       <button class="ghost" id="r-bfind" style="width:100%" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('broll') ? 'Finding b-roll…' : (p.broll || []).length ? 'Find more b-roll' : 'Find b-roll'}</button>
       <p class="small muted" style="margin:6px 0 0" id="r-bnote"></p>
-      ${busyKind('broll') ? progressBar('broll') : ''}</div>
+      ${busyKind('broll') ? progressBar('broll') : ''}</div>` : ''}
+    ${layer === 'footage' ? `<div class="card" id="r-inserts"></div>` : ''}
+    ${layer === 'main' ? `<div class="card"><h3>Ums and uhs</h3><p class="small muted">Finds every um, uh and erm in what you said (from the transcript's word timings) and cuts it out. Undo brings them back.</p>
+      <button class="ghost" id="r-fillers" style="width:100%" ${working ? 'disabled' : ''}>${busyKind('fillers') ? 'Removing…' : 'Remove ums and uhs'}</button>
+      ${busyKind('fillers') ? progressBar('fillers') : ''}</div>` : ''}
+    ${layer === 'angles' ? `<div class="card"><h3>Camera angles</h3><p class="small muted">${twoCams ? `${p.segments.filter(x => x.angle === 'side').length} of ${p.segments.length} parts use the other angle (shown lighter on the bar under the video). Switch any part with the box under the video.` : 'Only one camera is set up. If you filmed with two, press Find the other angle, or set the second camera on Footage & music.'}</p>
+      <button class="ghost" id="r-angles" style="width:100%" ${working ? 'disabled' : ''} title="Find the second camera, line it up by sound, and switch to it at cuts">${twoCams ? 'Redo camera angles automatically' : 'Find the other angle'}</button>
+      ${twoCams ? `<p class="small muted" style="margin:6px 0 0">To make the two cameras' colors match, use the Other angle switch on the <a href="#" data-go="color">Color</a> page.</p>` : ''}
+      ${busyKind('assemble') ? progressBar('assemble') : ''}</div>` : ''}
+    ${layer === 'touches' ? `<div class="card"><h3>Touches <span class="pill">${p.segments.filter(x => x.fx).length}</span></h3>
+      <p class="small muted">Set a transition and a punch-in zoom for the part you're on with the box under the video, or let Claude suggest them from what you say.</p>
+      <div class="list" id="r-fxlist" style="max-height:28vh;overflow:auto"></div>
+      <input id="r-task" style="width:100%;margin:6px 0" placeholder="Optional: e.g. punch in on the jokes, keep the dad part clean">
+      <button class="ghost" id="r-tsuggest" style="width:100%" ${working || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('touches') ? 'Adding touches…' : 'Suggest touches'}</button>
+      ${busyKind('touches') ? progressBar('touches') : ''}</div>` : ''}
     <div class="card"><h3>Notes <span class="pill">${open.length} open</span></h3>
       <div class="list" style="max-height:44vh;overflow:auto">${notes.length ? notes.map(n => `<div class="item note ${n.resolvedIn != null ? 'done' : ''}" style="align-items:flex-start">
         <a href="#" data-seek="${n.t}" class="small" style="min-width:52px">${fmt(n.t)}${n.end != null ? '<br>–' + fmt(n.end) : ''}</a>
-        <span class="grow" style="white-space:normal"><span data-edit="${n.id}">${esc(n.text)}</span>${n.reply ? `<div class="small ${n.resolvedIn != null ? 'ok' : 'warn'}" style="margin-top:3px">${n.resolvedIn != null ? '✓' : '•'} ${esc(n.reply)}</div>` : ''}</span>
-        <span style="display:flex;flex-direction:column;gap:4px">${n.resolvedIn != null ? `<button class="ghost tiny" data-reopen="${n.id}">Reopen</button>` : `<button class="ghost tiny" data-done="${n.id}">Done</button>`}<button class="ghost tiny" data-del="${n.id}">Delete</button></span></div>`).join('') : '<p class="muted small">No notes yet. Play the video and press N where something should change.</p>'}</div>
+        <span class="grow" style="white-space:normal">${!layer && n.layer ? `<span class="pill">${LNAME[n.layer]}</span> ` : ''}<span data-edit="${n.id}">${esc(n.text)}</span>${n.reply ? `<div class="small ${n.resolvedIn != null ? 'ok' : 'warn'}" style="margin-top:3px">${n.resolvedIn != null ? '✓' : '•'} ${esc(n.reply)}</div>` : ''}</span>
+        <span style="display:flex;flex-direction:column;gap:4px">${n.resolvedIn != null ? `<button class="ghost tiny" data-reopen="${n.id}">Reopen</button>` : `<button class="ghost tiny" data-done="${n.id}">Done</button>`}<button class="ghost tiny" data-del="${n.id}">Delete</button></span></div>`).join('') : `<p class="muted small">No notes on ${layer ? 'this layer' : 'the video'} yet. Play it and press N where something should change.</p>`}</div>
       <button id="r-revise" style="width:100%;margin-top:8px" ${!open.length || working || stale || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('revise') ? 'Claude is revising…' : `Revise from ${open.length} note${open.length === 1 ? '' : 's'}`}</button>
-      <p class="small muted" style="margin:6px 0 0">${!S.settings.claude.ready ? 'Set up Claude Code in Setup to revise from notes.' : stale ? 'Update the preview first.' : 'Claude changes the cut, the color and the music to match your notes, then rebuilds the preview.'}</p>
+      <p class="small muted" style="margin:6px 0 0">${!S.settings.claude.ready ? 'Set up Claude Code in Setup to revise from notes.' : stale ? 'Update the preview first.' : layer ? `Claude changes only this layer to match these notes, then rebuilds the preview.` : 'Claude changes any layer (cut, angles, b-roll, music, color) to match your notes, then rebuilds the preview.'}</p>
       ${busyKind('revise') || busyKind('preview') ? progressBar(busyKind('revise') ? 'revise' : 'preview') : ''}
     </div>
-    <div class="card"><h3>Music <span class="pill">${(p.musicPlan || []).length ? `${p.musicPlan.length} cue${p.musicPlan.length === 1 ? '' : 's'}` : 'in order'}</span></h3>
+    ${layer === 'main' ? `<div class="card"><h3>Music <span class="pill">${(p.musicPlan || []).length ? `${p.musicPlan.length} cue${p.musicPlan.length === 1 ? '' : 's'}` : 'in order'}</span></h3>
       <p class="small muted">${(p.musicPlan || []).length ? 'Claude placed your songs to fit each moment. Notes can change it (e.g. "different song here", "let the music swell").' : 'Right now your songs simply play in order under the whole video. Match music lets Claude pick which song, and which part of it, goes where.'}</p>
       <div class="list" id="r-cues" style="max-height:28vh;overflow:auto"></div>
       <input id="r-mask" style="width:100%;margin:6px 0" placeholder="Optional: e.g. keep it quiet until the turn, end on the upbeat song">
       <div class="row"><button class="ghost" id="r-mscore" style="flex:1" ${working || !(p.music || []).some(m => !m.skip) || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('score') ? 'Matching music…' : (p.musicPlan || []).length ? 'Match music again' : 'Match music to the video'}</button>
         ${(p.musicPlan || []).length ? `<button class="ghost tiny" id="r-mclear" ${working ? 'disabled' : ''}>Songs in order</button>` : ''}</div>
       <p class="small muted" style="margin:6px 0 0">${!(p.music || []).some(m => !m.skip) ? 'Tick songs on the Footage & music page first.' : !S.settings.claude.ready ? 'Set up Claude Code in Setup.' : 'The app measures each song (energy, tempo, quiet and big parts), then Claude reads that with your words and frames from the cut.'}</p>
-      ${busyKind('score') ? progressBar('score') : ''}</div>
+      ${busyKind('score') ? progressBar('score') : ''}</div>` : ''}
     ${p.lastRevision ? `<div class="card"><h3>Last revision</h3><p class="small">${esc(p.lastRevision.summary || '')}</p></div>` : ''}
-    <div class="card"><div class="row"><span class="small muted" style="flex:1">Version ${p.revision} · ${p.segments.length} parts · ${clock(L)}</span><button class="ghost tiny" id="r-angles" ${working ? 'disabled' : ''} title="Find the second camera, line it up by sound, and switch to it at cuts">${twoCams ? 'Redo camera angles' : 'Find the other angle'}</button><button class="ghost tiny" id="r-undo" ${(p.history || []).length && !working ? '' : 'disabled'}>Undo last change</button></div>
+    <div class="card"><div class="row"><span class="small muted" style="flex:1">Version ${p.revision} · ${p.segments.length} parts · ${clock(L)}</span><button class="ghost tiny" id="r-undo" ${(p.history || []).length && !working ? '' : 'disabled'}>Undo last change</button></div>
       ${(p.history || []).length ? `<p class="small muted" style="margin:6px 0 0">Undo goes back to: ${esc(p.history.at(-1).label)}</p>` : ''}</div>
-  </div></div>${nextBtn('render', 'Render')}`;
+  </div></div>${nextBtn(LY.next[0], LY.next[1])}`;
 
   const v = $('#r-video', el);
   const mark = S.mark = S.mark || {};
@@ -635,24 +626,29 @@ VIEWS.review = async el => {
     const sg = p.segments[i], side = sg.angle === 'side';
     $('#r-part', el).innerHTML = `<div class="row" style="align-items:center;flex-wrap:wrap;gap:6px"><b>Part ${i + 1} of ${p.segments.length}</b>
       <span class="small muted">${fmt(a)}–${fmt(a + segLen(sg))} · ${side ? 'other angle' : 'main camera'}</span><span style="flex:1"></span>
-      <span class="small">Start</span><button class="ghost tiny" data-fine="dIn:-0.1" title="Start 0.1 s earlier">◀ 0.1</button><button class="ghost tiny" data-fine="dIn:0.1" title="Start 0.1 s later">0.1 ▶</button>
-      <span class="small">End</span><button class="ghost tiny" data-fine="dOut:-0.1" title="End 0.1 s earlier">◀ 0.1</button><button class="ghost tiny" data-fine="dOut:0.1" title="End 0.1 s later">0.1 ▶</button>
-      ${twoCams ? `<button class="ghost tiny" data-fine="angle:${side ? 'main' : 'side'}">${side ? 'Use main camera' : 'Use other angle'}</button>` : ''}
-      <button class="ghost tiny" data-fine="remove:1" title="Cut this part out">Remove part</button>
-      <button class="ghost tiny" id="r-bhere" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''} title="Claude picks clips from your footage library that match what you say in this part">Add b-roll here</button></div>`;
+      ${is('main') ? `<span class="small">Start</span><button class="ghost tiny" data-fine="dIn:-0.1" title="Start 0.1 s earlier">◀ 0.1</button><button class="ghost tiny" data-fine="dIn:0.1" title="Start 0.1 s later">0.1 ▶</button>
+      <span class="small">End</span><button class="ghost tiny" data-fine="dOut:-0.1" title="End 0.1 s earlier">◀ 0.1</button><button class="ghost tiny" data-fine="dOut:0.1" title="End 0.1 s later">0.1 ▶</button>` : ''}
+      ${twoCams && is('angles') ? `<button class="ghost tiny" data-fine="angle:${side ? 'main' : 'side'}">${side ? 'Use main camera' : 'Use other angle'}</button>` : ''}
+      ${is('main') ? `<button class="ghost tiny" data-fine="remove:1" title="Cut this part out">Remove part</button>` : ''}
+      ${is('footage') ? `<button class="ghost tiny" id="r-bhere" ${working || stale || !S.settings.claude.ready ? 'disabled' : ''} title="Claude picks clips from your footage library that match what you say in this part">Add b-roll here</button>` : ''}
+      ${is('touches') ? `<label class="small">Comes in with <select id="r-tin">${Object.entries(TIN).map(([k, l]) => `<option value="${k}" ${((sg.fx || {}).tin || 'cut') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="small">Zoom <select id="r-zoom">${[0, 8, 12, 20, 30].map(z => `<option value="${z}" ${((sg.fx || {}).zoom || 0) === z ? 'selected' : ''}>${z ? z + '%' : 'none'}</option>`).join('')}</select></label>` : ''}</div>`;
     $$('[data-fine]', el).forEach(b => { b.onclick = async () => {
       const [k, val] = b.dataset.fine.split(':');
       try { S.reviewT = now(); adopt(await call('edit:segment', S.dir, partIdx, { [k]: k === 'angle' ? val : +val })); toast('Changed. Update the preview to see it (Undo goes back).'); render(); }
       catch (e) { toast(cleanErr(e), true); }
     }; });
+    const setFx = async ch => { try { S.reviewT = now(); adopt(await call('edit:segment', S.dir, partIdx, { fx: ch })); toast('Changed. Update the preview to see it (Undo goes back).'); render(); } catch (e) { toast(cleanErr(e), true); } };
+    if ($('#r-tin', el)) $('#r-tin', el).onchange = e => setFx({ tin: e.target.value });
+    if ($('#r-zoom', el)) $('#r-zoom', el).onchange = e => setFx({ zoom: +e.target.value });
     const bh = $('#r-bhere', el);
-    if (bh) bh.onclick = () => findBroll(`Add 1 or 2 b-roll clips between ${fmt(a)} and ${fmt(a + segLen(sg))} (part ${i + 1}) that match what I say there. Keep all the b-roll already placed.` + ($('#r-bask', el).value.trim() ? ' Also: ' + $('#r-bask', el).value.trim() : ''));
+    if (bh) bh.onclick = () => findBroll(`Add 1 or 2 b-roll clips between ${fmt(a)} and ${fmt(a + segLen(sg))} (part ${i + 1}) that match what I say there. Keep all the b-roll already placed.` + ($('#r-bask', el) && $('#r-bask', el).value.trim() ? ' Also: ' + $('#r-bask', el).value.trim() : ''));
   };
   const findBroll = async ask => {
     S.reviewT = now();
-    const run = runJob('broll:find', [S.dir, ask]); setTimeout(() => S.stage === 'review' && render(), 200);
+    const run = runJob('broll:find', [S.dir, ask]); setTimeout(() => S.stage === stg && render(), 200);
     try { const r = await run; adopt(r.project); toast(r.summary || `${r.count} b-roll clips placed`); } catch { await reloadProject(); }
-    if (S.stage === 'review') render();
+    if (S.stage === stg) render();
   };
   showPart(true);
   const tick = () => { showPart(); $('#r-time', el).textContent = `${fmt(now())} / ${fmt(L)}`; $('#r-at', el).textContent = fmt(now()); $('#r-head', el).style.left = Math.min(100, now() / L * 100) + '%'; };
@@ -663,7 +659,7 @@ VIEWS.review = async el => {
 
   const addNote = () => {
     const text = $('#r-note', el).value.trim(); if (!text) return $('#r-note', el).focus();
-    const n = { id: uid(), t: +now().toFixed(2), text, at: new Date().toISOString(), revision: p.revision };
+    const n = { id: uid(), t: +now().toFixed(2), text, at: new Date().toISOString(), revision: p.revision, ...(layer ? { layer } : {}) };
     if (mark.in != null && mark.out > mark.in) { n.t = +mark.in.toFixed(2); n.end = +mark.out.toFixed(2); S.mark = {}; }
     p.notes.push(n); saveProject('notes'); S.reviewT = now(); render();
   };
@@ -680,7 +676,7 @@ VIEWS.review = async el => {
   // keyboard: only when not typing
   if (S.reviewKeys) document.removeEventListener('keydown', S.reviewKeys);
   S.reviewKeys = e => {
-    if (S.stage !== 'review' || e.target.matches('input,textarea,select') || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (S.stage !== stg || e.target.matches('input,textarea,select') || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === 'n') { e.preventDefault(); $('#r-note', el).focus(); }
     else if (k === ' ' && v) { e.preventDefault(); v.paused ? v.play() : v.pause(); }
@@ -697,51 +693,129 @@ VIEWS.review = async el => {
   $$('[data-edit]', el).forEach(s => { s.ondblclick = async () => { const n = p.notes.find(x => x.id === s.dataset.edit); const t = await ask('Edit note', '', n.text); if (t) { n.text = t; saveProject('notes'); render(); } }; s.title = 'Double-click to edit'; });
 
   const rebuild = async () => {
-    const run = runJob('preview:build', [S.dir]); setTimeout(() => S.stage === 'review' && render(), 200);
-    try { const r = await run; adopt(r.project); S.gradeChanged = false; } catch { /* toast shown */ }
-    if (S.stage === 'review') render();
+    const run = runJob('preview:build', [S.dir]); setTimeout(() => S.stage === stg && render(), 200);
+    try { const r = await run; adopt(r.project); S.gradeChanged = false; S.insChanged = false; } catch { /* toast shown */ }
+    if (S.stage === stg) render();
   };
   if ($('#r-build', el)) $('#r-build', el).onclick = rebuild;
   if ($('#r-build2', el)) $('#r-build2', el).onclick = rebuild;
   $('#r-revise', el).onclick = async () => {
-    const run = runJob('edit:revise', [S.dir]); setTimeout(() => S.stage === 'review' && render(), 200);
+    const run = layer === 'touches' ? runJob('touches:suggest', [S.dir, '', true]) : runJob('edit:revise', [S.dir, layer]); setTimeout(() => S.stage === stg && render(), 200);
     try { const r = await run; adopt(r.project); toast(r.summary || 'Revised'); } catch { await reloadProject(); }
-    if (S.stage === 'review') render();
+    if (S.stage === stg) render();
   };
   // b-roll list and lane
   const [broll, trs] = await Promise.all([call('broll:list', S.dir), call('transcript:status', S.dir)]);
   $('#r-blane', el).innerHTML = broll.map(b => `<div class="blane" style="left:${b.at / L * 100}%;width:${Math.max(0.4, b.dur / L * 100)}%" data-seek="${b.at}" title="${esc(b.desc || '')}"></div>`).join('');
   $$('#r-blane [data-seek]', el).forEach(a => { a.onclick = e => { e.stopPropagation(); seek(a.dataset.seek); }; });
-  $('#r-broll', el).innerHTML = broll.map(b => `<div class="item" style="align-items:flex-start">${b.thumb ? `<img src="${api.fileUrl(b.thumb)}" style="width:72px;border-radius:4px">` : ''}
+  if ($('#r-broll', el)) { $('#r-broll', el).innerHTML = broll.map(b => `<div class="item" style="align-items:flex-start">${b.thumb ? `<img src="${api.fileUrl(b.thumb)}" style="width:72px;border-radius:4px">` : ''}
     <span class="grow" style="white-space:normal"><a href="#" data-bseek="${b.at}" class="small">${fmt(b.at)}</a> <span class="small">${esc(b.desc || base(b.src))}</span><div class="small muted">${esc(b.why || '')}</div></span>
     <button class="ghost tiny" data-bdel="${b.id}">Remove</button></div>`).join('') || '<p class="small muted">None yet.</p>';
   $$('[data-bseek]', el).forEach(a => { a.onclick = e => { e.preventDefault(); seek(a.dataset.bseek); }; });
   $$('[data-bdel]', el).forEach(b => { b.onclick = async () => { adopt(await call('broll:remove', S.dir, b.dataset.bdel)); toast('Removed. Update the preview to see it.'); render(); }; });
   $('#r-bnote', el).textContent = !S.settings.elevenlabs.hasKey && trs.have < trs.clips ? 'Add your ElevenLabs key in Setup: it transcribes your clips so b-roll lands on the right words.'
     : trs.have < trs.clips ? 'Your clips get transcribed first (ElevenLabs), once.' : 'Uses your footage library and your transcript. Notes can ask for b-roll changes too.';
-  $('#r-bfind', el).onclick = () => findBroll($('#r-bask', el).value.trim());
+  $('#r-bfind', el).onclick = () => findBroll($('#r-bask', el).value.trim()); }
+  if ($('#r-inserts', el)) insertsCard($('#r-inserts', el), working);
+  if ($('#r-fillers', el)) $('#r-fillers', el).onclick = async () => {
+    S.reviewT = now();
+    const run = runJob('edit:fillers', [S.dir]); setTimeout(() => S.stage === stg && render(), 200);
+    try { const r = await run; adopt(r.project); toast(r.count ? `Cut out ${r.count} ums and uhs.` : 'No ums or uhs found.'); } catch { await reloadProject(); }
+    if (S.stage === stg) render();
+  };
+  if ($('#r-fxlist', el)) {
+    let acc = 0;
+    $('#r-fxlist', el).innerHTML = p.segments.map((sg, i) => { const at = acc; acc += segLen(sg); return sg.fx ? `<div class="item" style="align-items:flex-start"><a href="#" data-fxseek="${at + 0.05}" class="small" style="min-width:52px">${fmt(at)}</a>
+      <span class="grow" style="white-space:normal"><span class="small">Part ${i + 1}: ${[sg.fx.tin && TIN[sg.fx.tin], sg.fx.zoom && `zoom ${sg.fx.zoom}%`].filter(Boolean).join(', ')}</span>${sg.fx.why ? `<div class="small muted">${esc(sg.fx.why)}</div>` : ''}</span></div>` : ''; }).join('') || '<p class="small muted">None yet.</p>';
+    $$('[data-fxseek]', el).forEach(a => { a.onclick = e => { e.preventDefault(); seek(a.dataset.fxseek); }; });
+    $('#r-tsuggest', el).onclick = async () => {
+      const run = runJob('touches:suggest', [S.dir, $('#r-task', el).value.trim(), false]); setTimeout(() => S.stage === stg && render(), 200);
+      try { const r = await run; adopt(r.project); toast(r.summary || 'Touches added'); } catch { await reloadProject(); }
+      if (S.stage === stg) render();
+    };
+  }
 
   // music cues
   const cues = await call('music:cues', S.dir);
   $('#r-mlane', el).innerHTML = cues.map((c, i) => `<div class="mlane ${i % 2 ? 'b' : ''}" style="left:${c.at / L * 100}%;width:${Math.max(0.4, (c.end - c.at) / L * 100)}%" data-seek="${c.at}" title="${esc(c.name)}: ${esc(c.why || '')}"></div>`).join('');
   $$('#r-mlane [data-seek]', el).forEach(a => { a.onclick = e => { e.stopPropagation(); seek(a.dataset.seek); }; });
-  $('#r-cues', el).innerHTML = cues.map(c => `<div class="item" style="align-items:flex-start"><a href="#" data-mseek="${c.at}" class="small" style="min-width:52px">${fmt(c.at)}<br>–${fmt(c.end)}</a>
+  if ($('#r-cues', el)) { $('#r-cues', el).innerHTML = cues.map(c => `<div class="item" style="align-items:flex-start"><a href="#" data-mseek="${c.at}" class="small" style="min-width:52px">${fmt(c.at)}<br>–${fmt(c.end)}</a>
     <span class="grow" style="white-space:normal"><span class="small">${esc(c.name.replace(/\.[^.]+$/, ''))}</span> <span class="small muted">from ${fmt(c.trackIn)}${c.level !== 100 ? ` · ${Math.round(c.level)}%` : ''}</span><div class="small muted">${esc(c.why || '')}</div></span></div>`).join('');
   $$('[data-mseek]', el).forEach(a => { a.onclick = e => { e.preventDefault(); seek(a.dataset.mseek); }; });
   $('#r-mscore', el).onclick = async () => {
-    const run = runJob('music:score', [S.dir, $('#r-mask', el).value.trim()]); setTimeout(() => S.stage === 'review' && render(), 200);
+    const run = runJob('music:score', [S.dir, $('#r-mask', el).value.trim()]); setTimeout(() => S.stage === stg && render(), 200);
     try { const r = await run; adopt(r.project); toast(r.summary || 'Music matched'); } catch { await reloadProject(); }
-    if (S.stage === 'review') render();
+    if (S.stage === stg) render();
   };
+  }
   if ($('#r-mclear', el)) $('#r-mclear', el).onclick = async () => { adopt(await call('music:clear', S.dir)); toast('Songs play in order again. Update the preview to hear it.'); render(); };
 
-  $('#r-angles', el).onclick = async () => {
-    const run = runJob('edit:angles', [S.dir]); setTimeout(() => S.stage === 'review' && render(), 200);
+  if ($('#r-angles', el)) $('#r-angles', el).onclick = async () => {
+    const run = runJob('edit:angles', [S.dir]); setTimeout(() => S.stage === stg && render(), 200);
     try { const r = await run; adopt(r.project); toast(S.project.lastRevision ? S.project.lastRevision.summary : 'Done'); } catch { await reloadProject(); }
-    if (S.stage === 'review') render();
+    if (S.stage === stg) render();
   };
   $('#r-undo', el).onclick = async () => { await flushSave(); adopt(await call('edit:undo', S.dir)); toast('Undone. Update the preview to see it.'); render(); };
 };
+for (const k of Object.keys(LAYERS)) VIEWS[k] = el => layerView(el, k);
+
+// Layer 3 inserts: full-screen runs of photos and clips after the talking, each over
+// a song of yours (or the clips' own sound). Played in this order, before the end card.
+function insertsCard(box, working) {
+  const p = S.project;
+  p.inserts = p.inserts || [];
+  const sel = p.inserts.find(x => x.id === S.insSel) || p.inserts[0];
+  const changed = () => { S.insChanged = true; saveProject('inserts'); };
+  box.innerHTML = `<h3>Inserts <span class="pill">${p.inserts.length}</span></h3>
+    <p class="small muted">Full-screen photos or clips that play after you finish talking, over one of your songs. For example the photos while "this is that song" plays.</p>
+    <div class="list">${p.inserts.map((x, i) => `<div class="item ${x.off ? 'off' : ''}"><a href="#" data-isel="${x.id}" class="grow">${i + 1}. ${esc(x.name || 'Insert')}</a>
+      <span class="small muted">${(x.items || []).length} item${(x.items || []).length === 1 ? '' : 's'}${x.song ? ' · ' + esc(base(x.song).replace(/\.[^.]+$/, '')) : ''}</span>
+      <button class="ghost tiny" data-imove="${i}" ${i ? '' : 'disabled'} title="Play earlier">↑</button></div>`).join('') || '<p class="small muted">None yet.</p>'}</div>
+    <button class="ghost tiny" id="i-new" style="margin-top:6px" ${working ? 'disabled' : ''}>New insert</button>
+    ${sel ? `<hr><label class="block">Name<input id="i-name" value="${esc(sel.name || '')}"></label>
+      <label style="margin-top:6px"><input type="checkbox" id="i-on" ${sel.off ? '' : 'checked'}> Use it in the video</label>
+      <div class="row" style="margin-top:8px;align-items:center"><span class="small">Photos and clips from</span>
+        <select id="i-src"><option value="folder" ${sel.source !== 'library' ? 'selected' : ''}>a folder</option><option value="library" ${sel.source === 'library' ? 'selected' : ''}>my footage library (search)</option></select></div>
+      <div class="row" id="i-folderrow" style="margin-top:6px;${sel.source === 'library' ? 'display:none' : ''}"><input id="i-folder" style="flex:1" placeholder="Folder with the photos or clips" value="${esc(sel.folder || '')}"><button class="ghost tiny" id="i-browse">Browse</button></div>
+      <div class="row" id="i-queryrow" style="margin-top:6px;${sel.source === 'library' ? '' : 'display:none'}"><input id="i-query" style="flex:1" placeholder="e.g. dad, or 2019 beach" value="${esc(sel.query || '')}"></div>
+      <button class="ghost" id="i-load" style="margin-top:6px">Load</button>
+      <div class="thumbs small" id="i-thumbs" style="margin-top:8px;max-height:200px;overflow:auto"></div>
+      <div class="grid2" style="margin-top:8px">
+        <label class="block">Song<select id="i-song"><option value="">No song (clips keep their sound)</option>${p.music.map(m => `<option value="${esc(m.src)}" ${sel.song === m.src ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+        <label class="block">Start the song at (seconds)<input id="i-in" type="number" min="0" step="1" value="${+sel.songIn || 0}"></label></div>
+      <label style="margin-top:6px"><input type="checkbox" id="i-fit" ${sel.fit !== false ? 'checked' : ''}> Spread them over the rest of the song</label>
+      <label class="block" id="i-perrow" style="${sel.fit !== false ? 'display:none' : ''}">Seconds each<input id="i-per" type="number" min="1" step="0.5" value="${+sel.per || 3}"></label>
+      <div class="row" style="margin-top:8px"><span class="small muted" style="flex:1">Photos get a slow push-in. Click one to drop it.</span><button class="ghost tiny" id="i-del">Delete insert</button></div>` : ''}`;
+  $$('[data-isel]', box).forEach(a => { a.onclick = e => { e.preventDefault(); S.insSel = a.dataset.isel; render(); }; });
+  $$('[data-imove]', box).forEach(b => { b.onclick = () => { const i = +b.dataset.imove; [p.inserts[i - 1], p.inserts[i]] = [p.inserts[i], p.inserts[i - 1]]; changed(); render(); }; });
+  $('#i-new', box).onclick = () => { const x = { id: uid(), name: 'Insert ' + (p.inserts.length + 1), source: 'folder', folder: '', query: '', items: [], song: '', songIn: 0, fit: true, per: 3 }; p.inserts.push(x); S.insSel = x.id; changed(); render(); };
+  if (!sel) return;
+  const showItems = () => {
+    const it = sel.items || [];
+    $('#i-thumbs', box).innerHTML = it.length ? `<div class="small muted" style="width:100%;margin-bottom:4px">${it.length} item${it.length === 1 ? '' : 's'}, in this order</div>` +
+      it.slice(0, 200).map((f, i) => /\.(jpe?g|png|webp|bmp|tiff?|gif)$/i.test(f) ? `<img src="${api.fileUrl(f)}" data-idrop="${i}" style="width:72px;height:48px;object-fit:cover;border-radius:4px;margin:2px;cursor:pointer" title="${esc(base(f))} (click to drop)">` : `<span class="pill" data-idrop="${i}" title="${esc(f)} (click to drop)">${esc(base(f))}</span>`).join('') : '<span class="muted">Nothing loaded yet.</span>';
+    $$('[data-idrop]', box).forEach(im => { im.onclick = () => { sel.items.splice(+im.dataset.idrop, 1); changed(); showItems(); }; });
+  };
+  showItems();
+  $('#i-name', box).onchange = e => { sel.name = e.target.value.trim(); changed(); render(); };
+  $('#i-on', box).onchange = e => { sel.off = !e.target.checked; changed(); render(); };
+  $('#i-src', box).onchange = e => { sel.source = e.target.value; changed(); $('#i-folderrow', box).style.display = e.target.value === 'library' ? 'none' : ''; $('#i-queryrow', box).style.display = e.target.value === 'library' ? '' : 'none'; };
+  $('#i-browse', box).onclick = async () => { const d = await call('dialog:folder', 'Folder with the photos or clips', sel.folder || undefined); if (d) { $('#i-folder', box).value = d; sel.folder = d; changed(); } };
+  $('#i-load', box).onclick = async () => {
+    await flushSave();
+    try {
+      adopt(await call('inserts:items', S.dir, sel.id, { source: $('#i-src', box).value, folder: $('#i-folder', box).value.trim().replace(/^"|"$/g, ''), query: $('#i-query', box).value.trim() }));
+      const n = ((S.project.inserts || []).find(x => x.id === sel.id) || {}).items || [];
+      toast(`${n.length} loaded`); render();
+    } catch (e) { toast(cleanErr(e), true); }
+  };
+  $('#i-song', box).onchange = e => { sel.song = e.target.value; changed(); };
+  $('#i-in', box).onchange = e => { sel.songIn = Math.max(0, +e.target.value || 0); changed(); };
+  $('#i-fit', box).onchange = e => { sel.fit = e.target.checked; $('#i-perrow', box).style.display = e.target.checked ? 'none' : ''; changed(); };
+  $('#i-per', box).onchange = e => { sel.per = Math.max(1, +e.target.value || 3); changed(); };
+  $('#i-del', box).onclick = () => { p.inserts = p.inserts.filter(x => x !== sel); S.insSel = null; changed(); render(); };
+}
+
 
 // ---------- 6. render ----------
 VIEWS.render = async el => {
@@ -763,7 +837,7 @@ VIEWS.render = async el => {
       <label class="block">Link<input data-p="fundraiser.url" placeholder="https://..."></label>
       <label class="block">Line under the title<input data-p="fundraiser.note"></label>
       <div class="grid2"><label class="block">Seconds<input type="number" min="3" max="30" data-p="fundraiser.duration"></label><label style="margin-top:18px"><input type="checkbox" data-p="fundraiser.showQr"> QR code</label></div>
-      <p class="small muted">Shows in the preview too, so you can check it on the Review page.</p></div>
+      <p class="small muted">Shows in the preview too, so you can check it on the Layer 1 page.</p></div>
   </div></div>${nextBtn('archive', 'Archive')}`;
   bind(el, inp => { if (inp.dataset.p.startsWith('fundraiser') || inp.dataset.p === 'render.profile') { /* preview needs a rebuild */ S.gradeChanged = true; } });
   $$('[data-show]', el).forEach(b => { b.onclick = () => call('shell:show', b.dataset.show); });

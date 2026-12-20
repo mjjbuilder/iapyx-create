@@ -10,9 +10,13 @@ A free, open-source desktop app for **simple talking-head videos**. Write the ti
 | 2 | **Script** | Write it, see the word count and time on camera, get honest notes from Claude before you film |
 | 3 | **Footage & music** | Pick the folder you filmed into and add your music files. **Put it together** cuts out the pauses (jump cuts), joins the clips in recording order, and lays the music under your voice, dipping it while you talk |
 | 4 | **Color** | Looks (Warm, Cool, Punchy, Film, Moody, Bright, Black & white) and sliders for exposure, contrast, saturation, warmth, tint, shadows, highlights and vignette, with a before/after frame. Optional .cube LUT |
-| 5 | **Review & revise** | Watch the preview. Press **N** to leave a note at that moment, **I**/**O** to mark a stretch, **X** to cut it. **Revise from notes** sends the notes to Claude, which changes the cut, color, music and b-roll, then rebuilds the preview. **Find b-roll** pulls clips from your footage library that match what you're saying. **Match music to the video** picks which song, and which part of it, plays under each moment. **Undo** goes back one change at a time |
-| 6 | **Render** | YouTube 1080p, YouTube 4K, or vertical 1080×1920. Optional fundraiser end card with a QR code |
-| 7 | **Archive** | Copies the footage folder to the archive drive's footage folder (e.g. `E:\0 - Footage\<shoot>`) and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
+| 5 | **Layer 1: Main** | The talking and the music: trim each part by 0.1 s, remove parts, **Remove ums and uhs** (from the transcript's word timings), pick and match music |
+| 6 | **Layer 2: Angles** | Which camera shows each part; redo the angles automatically (cameras lined up by sound) |
+| 7 | **Layer 3: Footage** | B-roll from your footage library over what you say (whole video or just the part you're on), and inserts: full-screen photos/clips after the talking over one of your songs |
+| 8 | **Layer 4: Touches** | Per-part transitions (fade from black, dip to black, white flash) and punch-in zooms, by hand or suggested by Claude |
+| 9 | **Final review** | Watch it all. Every layer page has notes (**N** to add one, **I**/**O** to mark a stretch, **X** to cut) and **Revise** changes only that layer; notes here can change anything. Undo on every page |
+| 10 | **Render** | YouTube 1080p, YouTube 4K, or vertical 1080×1920. Optional fundraiser end card with a QR code |
+| 11 | **Archive** | Copies the footage folder to the archive drive's footage folder (e.g. `E:\0 - Footage\<shoot>`) and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
 
 Plus a **Footage library** (shared by all projects): every video in your footage folders, described by Claude from a few frames, searchable, and used to find b-roll.
 

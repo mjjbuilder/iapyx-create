@@ -17,7 +17,7 @@ const crypto = require('crypto');
 const media = require('./media');
 const grade = require('./grade');
 const { Ass } = require('./ass');
-const { segLen, fpsOf, cuePlacements } = require('./edit');
+const { segLen, fpsOf, cuePlacements, normFx } = require('./edit');
 const { sideFor } = require('./multicam');
 
 const PROFILES = {
@@ -136,13 +136,23 @@ class Builder {
         const sf = !br && s.angle === 'side' ? sideFor(p, s.clip, pc.a, pc.b) : null;
         if (sf && !fs.existsSync(sf.clip.src)) throw new Error(`Side camera clip not found: ${sf.clip.src}. Is the drive plugged in?`);
         const sIn = sf ? Math.max(0, pc.a + sf.offset) : 0;
-        const key = hash({ v: 4, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
+        // layer 4 touches: punch-in zoom on the talking head, and how the part comes in
+        const fx = normFx(s.fx) || {};
+        const nextFx = normFx((p.segments[i + 1] || {}).fx) || {};
+        const zoom = !br && fx.zoom ? 1 + fx.zoom / 100 : 0;
+        const vIn = pc.fadeIn && fx.tin ? fx.tin : null;
+        const vOut = pc.fadeOut && nextFx.tin === 'dip';
+        const key = hash({ v: 4, zoom, vIn, vOut, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
           br: br ? { src: br.src, at: +bIn.toFixed(3) } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3), g: p.gradeSide ? gS : null } : null });
         const seg = path.join(cache, key + '.mkv');
         if (!fs.existsSync(seg)) {
           this.onProgress({ stage: label, pct: done / total * 0.85 });
           const fit = br ? await fitFilter(br.src, W, H) : sf ? await fitFilter(sf.clip.src, W, H) : `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
-          const vf = [fit, 'setsar=1', `fps=${fps}`, grade.filter(br ? gB : sf ? gS : g, { lutName: br ? null : sf ? lutS : lutName }), 'format=yuv420p'].filter(Boolean).join(',');
+          const zf = zoom ? `scale=${Math.round(W * zoom / 2) * 2}:${Math.round(H * zoom / 2) * 2},crop=${W}:${H}` : null;
+          const td = Math.min(vIn === 'fade' ? 0.5 : 0.3, L / 3);
+          const tf = vIn === 'flash' ? `fade=t=in:st=0:d=${td.toFixed(3)}:color=white` : vIn ? `fade=t=in:st=0:d=${td.toFixed(3)}` : null;
+          const of = vOut ? `fade=t=out:st=${Math.max(0, L - Math.min(0.3, L / 3)).toFixed(3)}:d=${Math.min(0.3, L / 3).toFixed(3)}` : null;
+          const vf = [fit, zf, 'setsar=1', `fps=${fps}`, grade.filter(br ? gB : sf ? gS : g, { lutName: br ? null : sf ? lutS : lutName }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
           const fade = Math.min(0.012, L / 4);
           const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
           const args = ['-y'];
@@ -165,8 +175,12 @@ class Builder {
       }
     }
 
-    // photo montage after the talking (e.g. "this is that song"), with its own song
-    const mont = await this.montage(cache, prof, fps, done, total);
+    // layer 3 inserts after the talking (e.g. photos over a song), each with its own song
+    const mont = { files: [], length: 0 };
+    for (const ins of (p.inserts || []).filter(x => !x.off)) {
+      const r = await this.insert(ins, cache, prof, fps);
+      mont.files.push(...r.files); mont.length += r.length;
+    }
     list.push(...mont.files);
     const T = total;                // music bed and cues stop where the talking ends
     const card = endCardLength(p);
@@ -230,47 +244,57 @@ class Builder {
     return { file: outFile, duration: D };
   }
 
-  // Photo montage: each photo held for a while with a slow push-in, over one song
-  // (cut into matching slices, so it plays continuously). Comes after the talking.
-  async montage(cache, prof, fps, doneBefore, total) {
-    const m = this.p.montage || {};
-    const photos = (m.enabled && m.photos || []).filter(f => fs.existsSync(f));
-    if (!photos.length) return { files: [], length: 0 };
-    const song = m.song && abs(this.dir, m.song);
-    if (song && !fs.existsSync(song)) throw new Error(`Montage song not found: ${song}`);
+  // An insert: a run of photos and/or clips shown full screen, each for a while, over
+  // one song (cut into matching slices, so it plays continuously). Photos get a slow
+  // push-in. Without a song it's silent apart from the music bed... which has ended,
+  // so a clip's own sound is used instead.
+  async insert(ins, cache, prof, fps) {
+    const items = (ins.items || []).filter(f => fs.existsSync(f));
+    if (!items.length) return { files: [], length: 0 };
+    const song = ins.song && abs(this.dir, ins.song);
+    if (song && !fs.existsSync(song)) throw new Error(`Song not found: ${song}`);
     const fpsN = eval(String(fps)), W = prof.width, H = prof.height;
-    const songIn = Math.max(0, +m.songIn || 0);
-    let per = Math.max(1, +m.perPhoto || 3);
-    if (song && m.fit !== false) {
-      // spread the photos over the rest of the song
+    const songIn = Math.max(0, +ins.songIn || 0);
+    let per = Math.max(1, +ins.per || 3);
+    if (song && ins.fit !== false) {
+      // spread the items over the rest of the song
       const sd = (await media.probe(song)).duration || 0;
-      if (sd - songIn > photos.length) per = Math.max(1.5, Math.min(12, (sd - songIn) / photos.length));
+      if (sd - songIn > items.length) per = Math.max(1.5, Math.min(12, (sd - songIn) / items.length));
     }
     const frames = Math.max(1, Math.round(per * fpsN)), L = frames / fpsN;
     const files = [];
-    for (const [i, ph] of photos.entries()) {
-      const st = fs.statSync(ph);
-      const last = i === photos.length - 1;
-      const key = hash({ v: 1, ph, size: st.size, i, L, W, H, fps, crf: prof.crf, song: song || null, at: +(songIn + i * L).toFixed(3), last, n: photos.length });
-      const out = path.join(cache, 'mont-' + key + '.mkv');
+    for (const [i, it] of items.entries()) {
+      const st = fs.statSync(it);
+      const photo = media.kindOf(it) === 'image';
+      const last = i === items.length - 1;
+      const key = hash({ v: 2, it, size: st.size, i, L, W, H, fps, crf: prof.crf, song: song || null, at: +(songIn + i * L).toFixed(3), last, n: items.length });
+      const out = path.join(cache, 'ins-' + key + '.mkv');
       if (!fs.existsSync(out)) {
-        this.onProgress({ stage: `Photo montage: ${i + 1} of ${photos.length}`, pct: 0.85 });
-        const fit = await fitFilter(ph, W * 2, H * 2);
-        // slow push-in, alternating direction so it doesn't feel mechanical
-        const z = i % 2 ? `1.08-0.08*on/${frames}` : `1+0.08*on/${frames}`;
-        const vf = `${fit},setsar=1,zoompan=z='${z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${W}x${H}:fps=${fps},format=yuv420p`;
-        const args = ['-y', '-i', ph];
+        this.onProgress({ stage: `${ins.name || 'Insert'}: ${i + 1} of ${items.length}`, pct: 0.85 });
+        let vf;
+        const args = ['-y'];
+        if (photo) {
+          const fit = await fitFilter(it, W * 2, H * 2);
+          // slow push-in, alternating direction so it doesn't feel mechanical
+          const z = i % 2 ? `1.08-0.08*on/${frames}` : `1+0.08*on/${frames}`;
+          vf = `${fit},setsar=1,zoompan=z='${z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${W}x${H}:fps=${fps},format=yuv420p`;
+          args.push('-i', it);
+        } else {
+          vf = `${await fitFilter(it, W, H)},setsar=1,fps=${fps},tpad=stop_mode=clone:stop_duration=${L.toFixed(3)},format=yuv420p`;
+          args.push('-t', L.toFixed(4), '-i', it);
+        }
+        const own = !photo && !song && (await media.probe(it)).hasAudio;
         if (song) args.push('-ss', (songIn + i * L).toFixed(4), '-t', L.toFixed(4), '-i', song);
-        else args.push('-f', 'lavfi', '-t', L.toFixed(4), '-i', 'anullsrc=r=48000:cl=stereo');
+        else if (!own) args.push('-f', 'lavfi', '-t', L.toFixed(4), '-i', 'anullsrc=r=48000:cl=stereo');
         const fadeIn = i === 0 ? ',afade=t=in:st=0:d=1' : '', fadeOut = last ? `,afade=t=out:st=${Math.max(0, L - Math.min(3, L)).toFixed(3)}:d=${Math.min(3, L).toFixed(3)}` : '';
-        args.push('-filter_complex', `[0:v]${vf}[v];[1:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,apad,atrim=0:${L.toFixed(4)}${fadeIn}${fadeOut}[a]`,
-          '-map', '[v]', '-map', '[a]', '-frames:v', String(frames), '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', '-map_metadata', '-1', 'mont.tmp.mkv');
+        args.push('-filter_complex', `[0:v]${vf}[v];[${own ? 0 : 1}:a]aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,apad,atrim=0:${L.toFixed(4)}${fadeIn}${fadeOut}[a]`,
+          '-map', '[v]', '-map', '[a]', '-frames:v', String(frames), '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', '-map_metadata', '-1', 'ins.tmp.mkv');
         await this.ff(args, cache, L);
-        fs.renameSync(path.join(cache, 'mont.tmp.mkv'), out);
+        fs.renameSync(path.join(cache, 'ins.tmp.mkv'), out);
       }
       files.push(out);
     }
-    return { files, length: L * photos.length };
+    return { files, length: L * items.length };
   }
 
   // Fundraiser end card: dark background, title, note, short link and a QR code.

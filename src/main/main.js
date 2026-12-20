@@ -64,7 +64,7 @@ const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args)
 // top never keeps a finished job around.
 const JOB_NAMES = { scan: 'Reading footage', assemble: 'Putting it together', preview: 'Building the preview', revise: 'Revising from notes',
   broll: 'Finding b-roll', score: 'Matching music', listen: 'Listening to your music', render: 'Rendering', archive: 'Archiving',
-  describe: 'Describing footage', libscan: 'Looking for footage', transcribe: 'Transcribing', notes: 'Script notes' };
+  describe: 'Describing footage', libscan: 'Looking for footage', transcribe: 'Transcribing', notes: 'Script notes', fillers: 'Removing ums and uhs', touches: 'Adding touches' };
 function job(kind, fn) {
   const id = kind + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const state = { cancelled: false, cancel: null, ended: false };
@@ -136,7 +136,7 @@ handle('project:create', (dir, name) => { const r = project.create(dir, name); p
 handle('project:open', dir => { const r = project.open(dir); project.recents(recentsFile(), dir); return r; });
 // The UI sends only the top-level fields it changed, so it never overwrites work a
 // background job (put together, revise) saved in the meantime.
-const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll', 'musicPlan', 'gradeSide', 'montage']);
+const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll', 'musicPlan', 'gradeSide', 'inserts']);
 handle('project:patch', (dir, patch) => locked(dir, () => {
   const p = load(dir);
   for (const [k, v] of Object.entries(patch || {})) if (UI_FIELDS.has(k)) p[k] = v;
@@ -298,6 +298,7 @@ handle('edit:segment', (dir, i, ch) => locked(dir, () => {
     const nin = edit.round(Math.max(0, sg.in + (+ch.dIn || 0))), nout = edit.round(Math.min(clip ? clip.duration : sg.out, sg.out + (+ch.dOut || 0)));
     if (nout - nin < 0.2) throw new Error('That would make the part too short.');
     sg.in = nin; sg.out = nout;
+    if (ch.fx) { const fx = edit.normFx({ ...(sg.fx || {}), ...ch.fx }); if (fx) sg.fx = fx; else delete sg.fx; }
     if (ch.angle === 'side') {
       if (!multicam.sideFor(p, sg.clip, sg.in, sg.out)) throw new Error("The other camera didn't record this part (or isn't lined up yet: press Find the other angle).");
       sg.angle = 'side';
@@ -326,10 +327,10 @@ handle('edit:angles', dir => job('assemble', async (progress, state) => {
 }));
 handle('edit:undo', dir => locked(dir, () => { const p = load(dir); edit.undo(p); return save(dir, p); }));
 
-handle('edit:revise', dir => job('revise', async (progress, state) => {
+handle('edit:revise', (dir, layer) => job('revise', async (progress, state) => {
   const s = settings.get();
   const { project: p0, docs } = project.open(dir);
-  const open = p0.notes.filter(n => n.resolvedIn == null);
+  const open = p0.notes.filter(n => n.resolvedIn == null && (!layer || n.layer === layer));
   if (!open.length) throw new Error('No open notes to revise from.');
   if (p0.previewRevision !== p0.revision) throw new Error('The preview is out of date. Build the preview first so the note times match what you watched.');
   progress({ stage: `Claude is reading ${open.length} note${open.length > 1 ? 's' : ''}…`, pct: 0.05 });
@@ -339,16 +340,18 @@ handle('edit:revise', dir => job('revise', async (progress, state) => {
   const tracks = await trackProfiles(dir, p0);
   const total0 = edit.totalLength(p0);
   state.cancel = () => claude.cancelAll();
-  const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0), tracks, cues: cuesForClaude(p0, tracks, total0) });
+  const r = await claude.revise(s.claude, p0, open, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0), tracks, cues: cuesForClaude(p0, tracks, total0), layer });
   if (state.cancelled) throw new Error('Cancelled');
   const p = await locked(dir, () => {
     const p = load(dir);
     if (p.revision !== p0.revision) throw new Error('The edit changed while Claude was working. Press Revise again.');
     const e = edit.validateEdit(p, r);
     edit.snapshot(p, 'Before revising from notes');
+    if (layer === 'angles' || layer === 'footage') { e.grade = p.grade; e.musicMix = p.musicMix; }
+    if (layer === 'footage') e.segments = p.segments;
     Object.assign(p, e);
     if (catalog.length && Array.isArray(r.broll)) p.broll = edit.anchorBroll(p, r.broll, catalog);
-    if (Array.isArray(r.cues) && ((p.musicPlan || []).length || r.cues.length)) p.musicPlan = edit.anchorCues(p, r.cues, tracks);
+    if (layer !== 'angles' && layer !== 'footage' && Array.isArray(r.cues) && ((p.musicPlan || []).length || r.cues.length)) p.musicPlan = edit.anchorCues(p, r.cues, tracks);
     p.revision++;
     for (const a of r.notes || []) {
       const n = p.notes.find(x => x.id === a.id);
@@ -487,22 +490,91 @@ handle('music:clear', dir => locked(dir, () => {
   p.revision++;
   return save(dir, p);
 }));
-// ---- photo montage: which photos ----
-handle('montage:photos', (dir, opts) => locked(dir, async () => {
+// ---- layer 3 inserts: which photos and clips ----
+handle('inserts:items', (dir, id, opts) => locked(dir, async () => {
   const p = load(dir);
-  const m = p.montage = { ...(p.montage || {}), ...(opts || {}) };
-  let photos = [];
-  if (m.source === 'library') {
-    const words = String(m.query || '').toLowerCase().split(/\s+/).filter(Boolean);
-    photos = lib.catalog().filter(c => c.photo && words.every(w => (c.desc + ' ' + (c.tags || []).join(' ') + ' ' + c.date + ' ' + c.path).toLowerCase().includes(w)))
+  const ins = (p.inserts || []).find(x => x.id === id);
+  if (!ins) throw new Error('That insert no longer exists.');
+  Object.assign(ins, opts || {});
+  let items = [];
+  if (ins.source === 'library') {
+    const words = String(ins.query || '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) throw new Error('Type what to look for, e.g. dad, or 2019 beach.');
+    items = lib.catalog().filter(c => words.every(w => (c.desc + ' ' + (c.tags || []).join(' ') + ' ' + c.date + ' ' + c.path).toLowerCase().includes(w)))
       .sort((a, b) => String(a.date).localeCompare(String(b.date))).slice(0, 300).map(c => c.path);
   } else {
-    if (!m.folder || !fs.existsSync(m.folder)) throw new Error('Pick the folder with the photos first.');
-    photos = media.walk(m.folder).filter(f => media.kindOf(f) === 'image' && !/\.heic$/i.test(f) && !path.basename(f).startsWith('._'))
+    if (!ins.folder || !fs.existsSync(ins.folder)) throw new Error('Pick the folder first.');
+    items = media.walk(ins.folder).filter(f => ['image', 'video'].includes(media.kindOf(f)) && !/\.heic$/i.test(f) && !path.basename(f).startsWith('._'))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
   }
-  m.photos = photos;
+  ins.items = items;
+  p.revision++;
   return save(dir, p);
+}));
+// ---- layer 1: cut out ums and uhs ----
+handle('edit:fillers', dir => job('fillers', async (progress, state) => {
+  const s = settings.get();
+  const p0 = load(dir);
+  if (!p0.segments.length) throw new Error('Put the video together first.');
+  let tr = transcript.load(dir, p0);
+  const need = p0.clips.some(c => c.hasAudio && c.camera !== 'side' && !(tr[c.id] && tr[c.id].source === 'elevenlabs'));
+  if (need) {
+    if (!(s.elevenlabs || {}).apiKey) throw new Error('Add your ElevenLabs key in Setup: the app needs word timings to find the ums.');
+    tr = await transcript.elevenlabs(dir, p0, s.elevenlabs.apiKey, { onProgress: x => progress({ stage: x.stage, pct: (x.pct || 0) * 0.4 }), isCancelled: () => state.cancelled });
+  }
+  let n = 0;
+  const p = await locked(dir, () => {
+    const p = load(dir);
+    edit.snapshot(p, 'Before removing ums and uhs');
+    n = edit.removeFillers(p, tr);
+    if (n) { p.revision++; p.lastRevision = { at: new Date().toISOString(), revision: p.revision, summary: `Cut out ${n} um${n === 1 ? '' : 's'} and uh${n === 1 ? '' : 's'}.` }; }
+    else p.history.pop();
+    return save(dir, p);
+  });
+  if (!n) return { project: p, count: 0 };
+  return { count: n, ...(await preview(dir, p, progress, state, 0.4)) };
+}));
+// ---- layer 4: transitions and punch-ins ----
+handle('touches:suggest', (dir, request, fromNotes) => job('touches', async (progress, state) => {
+  const s = settings.get();
+  const p0 = load(dir);
+  if (!p0.segments.length) throw new Error('Put the video together first.');
+  const notes = fromNotes ? p0.notes.filter(n => n.resolvedIn == null && n.layer === 'touches') : [];
+  if (fromNotes && !notes.length) throw new Error('No open notes on this layer.');
+  const tr = transcript.load(dir, p0);
+  let acc = 0;
+  const parts = p0.segments.map((sg, i) => {
+    const t = tr[sg.clip];
+    const text = t ? t.words.filter(w => w.end > sg.in && w.start < sg.out).map(w => w.w).join(' ') : '';
+    const o = { part: i, start: acc, end: acc + edit.segLen(sg), angle: sg.angle === 'side' ? 'side camera' : 'main camera', fx: sg.fx || null, text };
+    acc = o.end;
+    return o;
+  });
+  progress({ stage: 'Claude is picking transitions and punch-ins…', pct: 0.1 });
+  state.cancel = () => claude.cancelAll();
+  const r = await claude.touches(s.claude, p0, parts, { notes, ask: request || '' });
+  if (state.cancelled) throw new Error('Cancelled');
+  const p = await locked(dir, () => {
+    const p = load(dir);
+    if (p.revision !== p0.revision) throw new Error('The edit changed while Claude was working. Try again.');
+    edit.snapshot(p, 'Before adding touches');
+    p.segments.forEach(sg => delete sg.fx);
+    for (const t of r.touches || []) {
+      const sg = p.segments[t.part];
+      const fx = sg && edit.normFx(t);
+      if (fx) sg.fx = fx;
+    }
+    p.revision++;
+    for (const a of r.notes || []) {
+      const n = p.notes.find(x => x.id === a.id);
+      if (!n) continue;
+      n.reply = a.reply;
+      if (a.done) n.resolvedIn = p.revision;
+    }
+    p.lastRevision = { at: new Date().toISOString(), summary: r.summary, revision: p.revision };
+    return save(dir, p);
+  });
+  return { summary: r.summary, ...(await preview(dir, p, progress, state, 0.3)) };
 }));
 handle('broll:remove', (dir, id) => locked(dir, () => {
   const p = load(dir);

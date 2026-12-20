@@ -159,7 +159,14 @@ What you can change:
 
 You cannot hear the audio or see the picture. You only know the notes, the timing, the clip names and the measured song shapes. If a note needs something you can't do (new footage, captions, a song he hasn't added, text on screen), mark it done=false and say briefly why in reply. Replies are one short sentence each, written to the creator. summary is one or two sentences on what changed.`;
 
-async function revise(settings, p, notes, script = '', { lines = [], catalog = [], placements = [], tracks = [], cues = [] } = {}) {
+// The creator edits in layers; notes left on one layer only change that layer.
+const LAYER_SCOPE = {
+  main: 'These notes are on LAYER 1 (the main cut, his voice and the music). Change only segment in/out times, which segments exist and their order, musicMix and cues. Keep every segment\'s angle as it is (a part you split keeps its angle), and return grade and broll unchanged (b-roll positions recomputed only if timing moved).',
+  angles: 'These notes are on LAYER 2 (camera angles). Change only the angle of segments; you may split a segment to switch angle partway. Do not change what is said or the timing, and return grade, musicMix, cues and broll unchanged.',
+  footage: 'These notes are on LAYER 3 (extra footage over the talking). Change only broll. Return segments, grade, musicMix and cues unchanged.'
+};
+
+async function revise(settings, p, notes, script = '', { lines = [], catalog = [], placements = [], tracks = [], cues = [], layer = null } = {}) {
   // test hook: a canned answer instead of a real API call
   if (process.env.IAPYX_FAKE_REVISE) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_REVISE, 'utf8'));
   const clips = p.clips.filter(c => c.camera !== 'side').map(c => ({ id: c.id, name: c.name, duration: +c.duration.toFixed(2), ...(c.alt ? { sideCoverage: c.alt.map(a => [a.from, a.to]) } : {}) }));
@@ -194,7 +201,7 @@ Current b-roll: ${JSON.stringify(placements.map(b => ({ at: b.at, dur: b.dur, id
 Notes to address:
 ${JSON.stringify(noteList, null, 1)}
 
-Return the complete new edit (all segments, not just changed ones), the full grade, the full musicMix, the full b-roll and cue lists, and one entry per note.`;
+Return the complete new edit (all segments, not just changed ones), the full grade, the full musicMix, the full b-roll and cue lists, and one entry per note.${LAYER_SCOPE[layer] ? '\n\n' + LAYER_SCOPE[layer] : ''}`;
   const system = REVISE_SYSTEM + (catalog.length ? `\n\nFootage catalog (for b-roll), one clip per line: id | date | seconds | description | tags\n${catalogText(catalog)}` : '');
   return ask(settings, { system, prompt, schema: REVISE_SCHEMA, effort: 'high' });
 }
@@ -213,6 +220,27 @@ Pick clips that show what he is talking about at that moment: the places, people
 Each pick: at = preview second where it starts (at the start of the words it illustrates), dur = 2 to 8 seconds, id = clip id from the catalog, srcIn = second inside the clip to start from (stay within its length), why = a few words on what it shows and which line it goes with. summary: one or two sentences for the creator.
 
 Footage catalog, one clip per line: id | date | seconds (or photo) | description | tags | quality problems if any. A photo can be used as a still for 2 to 6 seconds (srcIn 0).`;
+
+// Layer 4: transitions and punch-in zooms on parts of the edit.
+const TOUCH_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'touches', 'notes'],
+  properties: { summary: { type: 'string' },
+    touches: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['part', 'tin', 'zoom', 'why'],
+      properties: { part: { type: 'integer' }, tin: { type: 'string', enum: ['cut', 'fade', 'dip', 'flash'] }, zoom: { type: 'integer' }, why: { type: 'string' } } } },
+    notes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'done', 'reply'],
+      properties: { id: { type: 'string' }, done: { type: 'boolean' }, reply: { type: 'string' } } } } } };
+const TOUCH_SYSTEM = `You add the finishing touches to a talking-head YouTube video. The edit is a list of parts (numbered from 0). For each part you can set how it comes in (tin) and a punch-in zoom:
+- tin: "cut" (normal), "fade" (fades up from black, about 0.5 s: for the very start or a new chapter), "dip" (quick dip through black from the part before: a change of topic or a pause for weight), "flash" (quick white flash: energy, a reveal, a joke landing; use rarely).
+- zoom: 0 (none) or 8 to 30 percent punch-in on the talking head. Punch-ins on emphasis, punchlines and important lines keep the eye busy. Alternating 0 and about 12 between consecutive parts also hides jump cuts on one camera. 25 to 30 is a dramatic close-up; use sparingly.
+Keep it tasteful: most parts stay "cut" with no zoom. Emotional, quiet moments usually want no effects. Return the full list of touches you want (parts not listed get none), one entry per note (done, and a one-sentence reply to the creator), and a one or two sentence summary.`;
+async function touches(settings, p, parts, { notes = [], ask: extra = '' } = {}) {
+  if (process.env.IAPYX_FAKE_TOUCHES) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_TOUCHES, 'utf8'));
+  const prompt = `Video: "${p.workingTitle || p.name}".
+
+Parts (index, preview start-end seconds, camera, current touches, what is said):
+${parts.map(x => `${x.part}. ${x.start.toFixed(1)}-${x.end.toFixed(1)} ${x.angle}${x.fx ? ' ' + JSON.stringify(x.fx) : ''}: ${x.text || '(no words)'}`).join('\n')}
+${notes.length ? `\nHis notes on this layer: ${JSON.stringify(notes.map(n => ({ id: n.id, at: fmt(n.t), ...(n.end != null ? { to: fmt(n.end) } : {}), note: n.text })))}\nKeep the touches already there unless a note says otherwise.\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}`;
+  return ask(settings, { system: TOUCH_SYSTEM, prompt, schema: TOUCH_SCHEMA, effort: 'medium' });
+}
 
 async function matchBroll(settings, p, lines, catalog, { existing = [], ask: extra = '' } = {}) {
   // test hook: a canned answer instead of a real API call
@@ -330,4 +358,4 @@ async function scriptNotes(settings, p, script = '') {
   });
 }
 
-module.exports = { pickTakes, cancelAll, findClaude, ask, scoreMusic, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };
+module.exports = { touches, pickTakes, cancelAll, findClaude, ask, scoreMusic, matchBroll, revise, titles, scriptNotes, test, MODELS, DEFAULT_MODEL };

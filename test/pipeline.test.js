@@ -263,6 +263,34 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   const ve = edit.validateEdit(mp, { segments: [{ clip: front.id, in: 1, out: 3, angle: 'side' }, { clip: front.id, in: 19, out: 19.9, angle: 'side' }] });
   assert.strictEqual(ve.segments[0].angle, 'side'); assert.strictEqual(ve.segments[1].angle, undefined, 'no side angle past its coverage');
 
+
+  // layer 1: ums and uhs come out of the parts they fall in
+  const fp = { segments: [{ clip: 'c', in: 0, out: 5, fx: { tin: 'fade' }, take: 2 }] };
+  const ftr = { c: { words: [{ w: 'So', start: 0.2, end: 0.4 }, { w: 'um,', start: 1, end: 1.4 }, { w: 'yeah', start: 1.6, end: 2 }, { w: 'Uhh', start: 3, end: 3.3 }] } };
+  assert.strictEqual(edit.removeFillers(fp, ftr), 2, 'two fillers');
+  assert.deepStrictEqual(fp.segments.map(x => [x.in, x.out]), [[0, 0.98], [1.42, 2.98], [3.32, 5]], 'cut around them');
+  assert(fp.segments[0].fx && !fp.segments[1].fx && fp.segments[2].take === 2, 'transition stays on the first piece, take on all');
+  // layer 4: touches survive a revision and render
+  mp.segments[0].fx = { tin: 'fade', zoom: 20 };
+  const ve2 = edit.validateEdit(mp, { segments: mp.segments.map(x => ({ clip: x.clip, in: x.in, out: x.out })) });
+  assert.deepStrictEqual(ve2.segments[0].fx, { tin: 'fade', zoom: 20 }, 'touches kept through a revision');
+  // layer 3: an insert of photos and a clip over a song, after the talking
+  const insDir = path.join(tmp, 'insert'); fs.mkdirSync(insDir, { recursive: true });
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=red:s=640x480', '-frames:v', '1', path.join(insDir, '1.jpg')]);
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=480x640', '-frames:v', '1', path.join(insDir, '2.png')]);
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=2', '-c:v', 'libx264', '-preset', 'ultrafast', path.join(insDir, '3.mp4')]);
+  mp.inserts = [{ id: 'i1', name: 'Photos', items: ['1.jpg', '2.png', '3.mp4'].map(x => path.join(insDir, x)), song: mp.music[0].src, songIn: 0, fit: false, per: 1.5 }];
+  const insB = await new Builder(mcDir, mp).build('preview', path.join(mcDir, '.iapyx', 'insert.mp4'));
+  near((await media.probe(insB.file)).duration, edit.totalLength(mp) + 4.5, 0.3, 'insert adds 3 x 1.5 s after the talking');
+  const { out: pxz } = await media.run(media.ffmpegPath(), ['-v', 'error', '-ss', (edit.totalLength(mp) + 0.7).toFixed(2), '-i', insB.file, '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { binary: true });
+  assert(pxz[0] > 150 && pxz[2] < 90, 'first insert photo is the red one: ' + [...pxz]);
+  // an old project's photo montage opens as an insert
+  const old = JSON.parse(fs.readFileSync(path.join(mcDir, 'project.json'), 'utf8'));
+  delete old.inserts; old.montage = { enabled: true, photos: [path.join(insDir, '1.jpg')], song: '', fit: true, perPhoto: 3 };
+  fs.writeFileSync(path.join(mcDir, 'project.json'), JSON.stringify(old));
+  const reo = project.open(mcDir).project;
+  assert(reo.inserts.length === 1 && reo.inserts[0].items.length === 1 && !reo.montage, 'montage became an insert');
+
   console.log('All pipeline tests passed.');
   if (!process.env.KEEP_TMP) fs.rmSync(tmp, { recursive: true, force: true });
 })().catch(e => { console.error(e); process.exit(1); });
