@@ -359,15 +359,19 @@ class Builder {
       const photo = media.kindOf(src) === 'image';
       const first = i === 0, last = i === items.length - 1;
       const own = !photo && !song && (await media.probe(src)).hasAudio;
-      const key = hash({ v: 3, src, size: fs.statSync(src).size, i, L, W, H, fps, crf: prof.crf, zoom, first, last, own, fin: ins.fadeIn !== false, fout: ins.fadeOut !== false, fit: it.fit || ins.itemFit || 'soft' });
+      const key = hash({ v: 4, src, size: fs.statSync(src).size, i, L, W, H, fps, crf: prof.crf, zoom, first, last, own, fin: ins.fadeIn !== false, fout: ins.fadeOut !== false, fit: it.fit || ins.itemFit || 'soft' });
       this.onProgress({ stage: `${ins.name || 'Insert'}: ${i + 1} of ${items.length}`, pct: 0.85 });
       await piece('ins-' + key, L, async tmp => {
         // fit at twice the size, then one constant push-in, scaled down every frame
         // (smooth, unlike zoompan's whole-pixel steps)
-        const fit = await fitFilter(src, W * 2, H * 2, it.fit || ins.itemFit || 'soft');
-        const zw = `2*trunc(${W}*(1+${zoom}*n/${frames})/2)`, zh = `2*trunc(${H}*(1+${zoom}*n/${frames})/2)`;
+        // fit at 1.5x, push in with sub-pixel precision (perspective + cubic), then scale
+        // down: a perfectly smooth, constant zoom at the video's own frame rate
+        const K = 1.5, FW = Math.round(W * K / 2) * 2, FH = Math.round(H * K / 2) * 2;
+        const fit = await fitFilter(src, FW, FH, it.fit || ins.itemFit || 'soft');
+        const d = a => `${a}*(1-1/(1+${zoom}*on/${frames}))/2`;
+        const persp = zoom ? `perspective=x0='${d('W')}':y0='${d('H')}':x1='W-${d('W')}':y1='${d('H')}':x2='${d('W')}':y2='H-${d('H')}':x3='W-${d('W')}':y3='H-${d('H')}':interpolation=cubic:eval=frame` : null;
         const fades = [first && ins.fadeIn !== false ? 'fade=t=in:st=0:d=1' : null, last && ins.fadeOut !== false ? `fade=t=out:st=${Math.max(0, L - 2).toFixed(3)}:d=${Math.min(2, L).toFixed(3)}` : null].filter(Boolean);
-        const vf = [fit, 'setsar=1', `fps=${fps}`, photo ? null : `tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}`, `scale=w='${zw}':h='${zh}':eval=frame`, `crop=${W}:${H}`, ...fades, 'format=yuv420p'].filter(Boolean).join(',');
+        const vf = [fit, 'setsar=1', `fps=${fps}`, photo ? null : `tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}`, persp, `scale=${W}:${H}:flags=area`, ...fades, 'format=yuv420p'].filter(Boolean).join(',');
         const args = ['-y'];
         if (photo) args.push('-loop', '1', '-framerate', String(fps), '-t', L.toFixed(4), '-i', src);
         else args.push('-t', L.toFixed(4), '-i', src);

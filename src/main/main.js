@@ -57,6 +57,14 @@ app.whenReady().then(() => {
     const p = await locked(dir, () => { const p = load(dir); edit.snapshot(p, 'Before putting a cut line back'); edit.restoreRange(p, o.clip, +o.from, +o.to); p.revision++; return save(dir, p); });
     return preview(dir, p, progress, state);
   });
+  if (process.env.IAPYX_RENDER) headless('render', async (progress, state) => {
+    const dir = process.env.IAPYX_PROJECT, p = load(dir);
+    if (PROFILES[process.env.IAPYX_RENDER]) p.render.profile = process.env.IAPYX_RENDER;
+    const b = new Builder(dir, p, { onProgress: progress });
+    const name = `${(p.workingTitle || p.name).replace(/[<>:"/\\|?*]+/g, '-').trim()} - ${p.render.profile.split(' (')[0]}.mp4`;
+    const r = await b.build('final', path.join(dir, 'exports', name));
+    return { summary: `${r.file} (${r.duration.toFixed(1)} s)` };
+  });
   if (process.env.IAPYX_REVISE) headless('revise', (progress, state) => reviseRun(process.env.IAPYX_REVISE, null, progress, state));
   // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_PROJECT=dir IAPYX_STAGE=review] captures the window and quits.
   if (process.env.IAPYX_SCREENSHOT) {

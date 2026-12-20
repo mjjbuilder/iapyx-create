@@ -107,7 +107,9 @@ async function wireThumbEditor(el) {
     const out = document.createElement('canvas');
     out.width = f.w; out.height = f.h;
     drawThumb(out.getContext('2d'), f.w, f.h, img, e);
-    const blob = await new Promise(res => out.toBlob(res, 'image/jpeg', 0.92));
+    // YouTube takes thumbnails up to 2 MB
+    let blob, q = 0.92;
+    do { blob = await new Promise(res => out.toBlob(res, 'image/jpeg', q)); q -= 0.06; } while (blob.size > 1.95e6 && q > 0.4);
     const file = await call('thumb:save', S.dir, new Uint8Array(await blob.arrayBuffer()), `thumbnail_${e.format === 'shorts' ? 'shorts' : 'youtube'}_${f.w}x${f.h}.jpg`);
     toast(`Saved ${base(file)} (${(blob.size / 1e6).toFixed(1)} MB). Upload it in YouTube Studio.`);
     call('shell:show', file);
