@@ -276,6 +276,15 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   assert(found[0].before === 'So' && found[0].after.startsWith('yeah'), 'with the words around it');
   assert.strictEqual(edit.removeFillers(fp2, ftr, { only: new Set([found[1].key]) }), 1, 'only the ticked one');
   assert.deepStrictEqual(fp2.segments.map(x => [x.in, x.out]), [[0, 2.98], [3.32, 5]], 'the um stays in');
+  // a cut line goes back between its neighbours
+  const rp = { segments: [{ clip: 'c', in: 0, out: 2 }, { clip: 'c', in: 5, out: 8, angle: 'side' }, { clip: 'd', in: 0, out: 1 }] };
+  edit.restoreRange(rp, 'c', 3, 4);
+  assert.deepStrictEqual(rp.segments.map(x => [x.in, x.out]), [[0, 2], [3, 4], [5, 8], [0, 1]], 'put back in place');
+  edit.restoreRange(rp, 'c', 4, 5);
+  assert.deepStrictEqual(rp.segments.map(x => [x.in, x.out]), [[0, 2], [3, 5], [5, 8], [0, 1]], 'joined to the part it touches');
+  // his own clip wins over other b-roll
+  const own = require('../src/core/build').pieces({ clip: 'c', in: 0, out: 10 }, [{ clip: 'c', t: 1, dur: 3, src: 'x' }, { clip: 'c', t: 2, dur: 5, src: 'mine', custom: true }]);
+  assert.deepStrictEqual(own.filter(x => x.broll).map(x => x.broll.src), ['mine'], 'own clip wins');
   // layer 4: touches survive a revision and render
   mp.segments[0].fx = { tin: 'fade', zoom: 20 };
   const ve2 = edit.validateEdit(mp, { segments: mp.segments.map(x => ({ clip: x.clip, in: x.in, out: x.out })) });

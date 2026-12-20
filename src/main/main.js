@@ -52,6 +52,11 @@ app.whenReady().then(() => {
     app.quit();
   };
   if (process.env.IAPYX_ADD_BROLL) headless('add', async (progress, state) => { await addOwnBroll(process.env.IAPYX_PROJECT, JSON.parse(process.env.IAPYX_ADD_BROLL)); return preview(process.env.IAPYX_PROJECT, load(process.env.IAPYX_PROJECT), progress, state); });
+  if (process.env.IAPYX_RESTORE) headless('restore', async (progress, state) => {
+    const dir = process.env.IAPYX_PROJECT, o = JSON.parse(process.env.IAPYX_RESTORE);
+    const p = await locked(dir, () => { const p = load(dir); edit.snapshot(p, 'Before putting a cut line back'); edit.restoreRange(p, o.clip, +o.from, +o.to); p.revision++; return save(dir, p); });
+    return preview(dir, p, progress, state);
+  });
   if (process.env.IAPYX_REVISE) headless('revise', (progress, state) => reviseRun(process.env.IAPYX_REVISE, null, progress, state));
   // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_PROJECT=dir IAPYX_STAGE=review] captures the window and quits.
   if (process.env.IAPYX_SCREENSHOT) {
@@ -411,7 +416,7 @@ async function reviseRun(dir, layer, progress, state) {
     const tr = transcript.load(dir, p0);
     const lines = Object.keys(tr).length ? transcript.linesForEdit(p0, tr) : [];
     const total0 = edit.totalLength(p0);
-    r = await claude.revise(s.claude, p0, rest, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0), tracks, cues: cuesForClaude(p0, tracks, total0), layer });
+    r = await claude.revise(s.claude, p0, rest, docs['script.md'] || '', { lines, catalog, placements: edit.brollPlacements(p0), tracks, cues: cuesForClaude(p0, tracks, total0), layer, ending: ins.summary });
     if (state.cancelled) throw new Error('Cancelled');
   }
   const summary = [ins.summary, r && r.summary].filter(Boolean).join(' ');
@@ -675,7 +680,7 @@ async function addOwnBroll(dir, o) {
     const dur = Math.max(1, Math.min(+o.dur || (photo ? 5 : info.duration || 8), photo ? 30 : info.duration || 600));
     edit.snapshot(p, 'Before adding your clip');
     p.broll = (p.broll || []).filter(b => !(b.custom && b.src === o.file));
-    p.broll.push({ id: 'b' + Math.random().toString(36).slice(2, 8), clip: a.clip, t: edit.round(a.t), dur: edit.round(dur), src: o.file, srcIn: 0,
+    p.broll.push({ id: 'b' + Math.random().toString(36).slice(2, 8), clip: a.clip, t: edit.round(a.t), dur: edit.round(dur), src: o.file, srcIn: photo ? 0 : Math.max(0, +o.srcIn || 0),
       why: String(o.why || path.basename(o.file)).slice(0, 200), desc: String(o.why || path.basename(o.file)), custom: true, fit: o.fit || 'whole', ...(photo ? { photo: true } : {}) });
     p.revision++;
     return save(dir, p);

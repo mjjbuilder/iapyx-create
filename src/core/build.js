@@ -55,6 +55,9 @@ function endCardLength(p) { const f = p.fundraiser || {}; return f.enabled && f.
 // talking head, or b-roll over the talking-head audio. Audio only fades at the
 // segment's own edges (jump cuts), so b-roll cutaways don't dip the voice.
 function pieces(s, broll) {
+  // his own clips (e.g. a screen recording) win: other b-roll touching them is left out
+  const own = broll.filter(b => b.custom);
+  broll = broll.filter(b => b.custom || !own.some(o => o.clip === b.clip && b.t < o.t + o.dur && b.t + b.dur > o.t));
   const cover = broll.filter(b => b.clip === s.clip && b.t < s.out && b.t + b.dur > s.in)
     .map(b => ({ b, a: Math.max(s.in, b.t), e: Math.min(s.out, b.t + b.dur) })).sort((x, y) => x.a - y.a);
   const out = [];
@@ -79,6 +82,15 @@ function pieces(s, broll) {
 // mode 'whole' shows all of it, with black bars; 'fill' (default) fills the frame.
 const shapeCache = new Map();
 async function fitFilter(src, W, H, mode = 'fill') {
+  if (mode === 'soft') {
+    if (!shapeCache.has(src)) { const i = await media.probe(src); shapeCache.set(src, i.width && i.height ? i.width / i.height : W / H); }
+    mode = Math.abs(Math.log(shapeCache.get(src) / (W / H))) < 0.12 ? 'fill' : 'blur';
+  }
+  if (mode === 'blur') {
+    const w4 = Math.round(W / 8) * 2, h4 = Math.round(H / 8) * 2;
+    return `split=2[bg][fg];[bg]scale=${w4}:${h4}:force_original_aspect_ratio=increase,crop=${w4}:${h4},boxblur=8:2,scale=${W}:${H},eq=brightness=-0.08[bb];` +
+      `[fg]scale=${W}:${H}:force_original_aspect_ratio=decrease[ff];[bb][ff]overlay=(W-w)/2:(H-h)/2`;
+  }
   if (mode === 'whole') return `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black`;
   if (!shapeCache.has(src)) { const i = await media.probe(src); shapeCache.set(src, i.width && i.height ? i.width / i.height : W / H); }
   const r = shapeCache.get(src), R = W / H;
@@ -312,13 +324,13 @@ class Builder {
       const it = items[0];
       const hold = Math.max(3, +ins.hold || 7);
       const src = await this.rotated(it, cache);
-      const key = hash({ v: 1, src, size: fs.statSync(src).size, W, H, fps, hold, t: ins.text || '', s: ins.sub || '', crf: prof.crf });
+      const key = hash({ v: 2, src, size: fs.statSync(src).size, W, H, fps, hold, t: ins.text || '', s: ins.sub || '', crf: prof.crf });
       await piece('card-' + key, hold, async tmp => {
         fs.mkdirSync(path.join(cache, 'fonts'), { recursive: true });
         for (const x of fs.readdirSync(FONTS_DIR)) if (x.endsWith('.ttf')) fs.copyFileSync(path.join(FONTS_DIR, x), path.join(cache, 'fonts', x));
         const ass = new Ass(W, H);
-        if (ins.text) ass.text({ text: ins.text, start: 0.6, end: hold, x: W / 2, y: H * 0.8, an: 5, size: 0.05, fade: 0.8 });
-        if (ins.sub) ass.text({ text: ins.sub, start: 1, end: hold, x: W / 2, y: H * 0.8 + ass.S * 0.075, an: 5, size: 0.032, font: 'Space Grotesk Medium', bold: false, fg: '#e8e8e8', fade: 0.8 });
+        if (ins.text) ass.text({ text: ins.text, start: 0.6, end: hold, x: W / 2, y: H * 0.79, an: 5, size: 0.068, fade: 0.8 });
+        if (ins.sub) ass.text({ text: ins.sub, start: 1, end: hold, x: W / 2, y: H * 0.79 + ass.S * 0.095, an: 5, size: 0.044, font: 'Space Grotesk Medium', bold: false, fg: '#e8e8e8', fade: 0.8 });
         fs.writeFileSync(path.join(cache, 'card-' + key + '.ass'), ass.toString());
         const fit = await fitFilter(src, W, H, ins.fit || 'whole');
         // a soft dark band at the bottom keeps the words readable on any picture
@@ -347,12 +359,12 @@ class Builder {
       const photo = media.kindOf(src) === 'image';
       const first = i === 0, last = i === items.length - 1;
       const own = !photo && !song && (await media.probe(src)).hasAudio;
-      const key = hash({ v: 3, src, size: fs.statSync(src).size, i, L, W, H, fps, crf: prof.crf, zoom, first, last, own, fin: ins.fadeIn !== false, fout: ins.fadeOut !== false, fit: it.fit || ins.itemFit || 'fill' });
+      const key = hash({ v: 3, src, size: fs.statSync(src).size, i, L, W, H, fps, crf: prof.crf, zoom, first, last, own, fin: ins.fadeIn !== false, fout: ins.fadeOut !== false, fit: it.fit || ins.itemFit || 'soft' });
       this.onProgress({ stage: `${ins.name || 'Insert'}: ${i + 1} of ${items.length}`, pct: 0.85 });
       await piece('ins-' + key, L, async tmp => {
         // fit at twice the size, then one constant push-in, scaled down every frame
         // (smooth, unlike zoompan's whole-pixel steps)
-        const fit = await fitFilter(src, W * 2, H * 2, it.fit || ins.itemFit || 'fill');
+        const fit = await fitFilter(src, W * 2, H * 2, it.fit || ins.itemFit || 'soft');
         const zw = `2*trunc(${W}*(1+${zoom}*n/${frames})/2)`, zh = `2*trunc(${H}*(1+${zoom}*n/${frames})/2)`;
         const fades = [first && ins.fadeIn !== false ? 'fade=t=in:st=0:d=1' : null, last && ins.fadeOut !== false ? `fade=t=out:st=${Math.max(0, L - 2).toFixed(3)}:d=${Math.min(2, L).toFixed(3)}` : null].filter(Boolean);
         const vf = [fit, 'setsar=1', `fps=${fps}`, photo ? null : `tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}`, `scale=w='${zw}':h='${zh}':eval=frame`, `crop=${W}:${H}`, ...fades, 'format=yuv420p'].filter(Boolean).join(',');

@@ -230,6 +230,20 @@ function removeFillers(p, transcripts, { pad = 0.02, only = null } = {}) {
   return n;
 }
 
+// Put a stretch of a clip back into the edit where it belongs (next to the parts of the
+// same clip around it), joining it to a neighbour that it touches.
+function restoreRange(p, clip, a, b) {
+  a = round(a); b = round(b);
+  if (!(b > a)) throw new Error('Nothing to put back.');
+  const segs = p.segments;
+  let i = -1;
+  segs.forEach((s, k) => { if (s.clip === clip && s.out <= a + 0.05) i = k; });
+  const prev = segs[i], next = segs[i + 1];
+  if (prev && Math.abs(prev.out - a) <= 0.15) { prev.out = b; if (next && next.clip === clip && Math.abs(next.in - b) <= 0.15 && next.angle === prev.angle) { prev.out = next.out; segs.splice(i + 1, 1); } return; }
+  if (next && next.clip === clip && Math.abs(next.in - b) <= 0.15) { next.in = a; return; }
+  segs.splice(i + 1, 0, { clip, in: a, out: b, ...(prev && prev.angle ? { angle: prev.angle } : {}) });
+}
+
 function validateEdit(p, e) {
   if (!e || !Array.isArray(e.segments)) throw new Error('The revision has no segments.');
   const segs = e.segments.map((s, i) => {
@@ -382,4 +396,4 @@ function takesToSegments(p, picks, transcripts) {
   return segs;
 }
 
-module.exports = { normFx, TRANSITIONS, removeFillers, findFillers, isFiller, scanMusic, takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };
+module.exports = { restoreRange, normFx, TRANSITIONS, removeFillers, findFillers, isFiller, scanMusic, takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };

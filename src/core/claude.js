@@ -166,7 +166,7 @@ const LAYER_SCOPE = {
   footage: 'These notes are on LAYER 3 (extra footage over the talking). Change only broll. Return segments, grade, musicMix and cues unchanged.'
 };
 
-async function revise(settings, p, notes, script = '', { lines = [], catalog = [], placements = [], tracks = [], cues = [], layer = null } = {}) {
+async function revise(settings, p, notes, script = '', { lines = [], catalog = [], placements = [], tracks = [], cues = [], layer = null, ending = '' } = {}) {
   // test hook: a canned answer instead of a real API call
   if (process.env.IAPYX_FAKE_REVISE) return JSON.parse(require('fs').readFileSync(process.env.IAPYX_FAKE_REVISE, 'utf8'));
   const clips = p.clips.filter(c => c.camera !== 'side').map(c => ({ id: c.id, name: c.name, duration: +c.duration.toFixed(2), ...(c.alt ? { sideCoverage: c.alt.map(a => [a.from, a.to]) } : {}) }));
@@ -201,7 +201,7 @@ Current b-roll: ${JSON.stringify(placements.filter(b => !b.custom).map(b => ({ a
 Notes to address:
 ${JSON.stringify(noteList, null, 1)}
 
-Return the complete new edit (all segments, not just changed ones), the full grade, the full musicMix, the full b-roll and cue lists, and one entry per note.${LAYER_SCOPE[layer] ? '\n\n' + LAYER_SCOPE[layer] : ''}`;
+Return the complete new edit (all segments, not just changed ones), the full grade, the full musicMix, the full b-roll and cue lists, and one entry per note.${LAYER_SCOPE[layer] ? '\n\n' + LAYER_SCOPE[layer] : ''}${ending ? `\n\nThe ending after the talking (slideshow, cards, their fades and text) is handled separately and is already done in this same revision: ${ending}\nSo for any note part about the ending, treat it as done and don't say it can't be done; address only the rest of the note, and leave the ending out of your summary.` : ''}`;
   const system = REVISE_SYSTEM + (catalog.length ? `\n\nFootage catalog (for b-roll), one clip per line: id | date | seconds | description | tags\n${catalogText(catalog)}` : '');
   return ask(settings, { system, prompt, schema: REVISE_SCHEMA, effort: 'high' });
 }
