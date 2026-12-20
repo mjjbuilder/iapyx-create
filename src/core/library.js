@@ -18,7 +18,8 @@ const claude = require('./claude');
 // Describe. Hitting the usage limit stops the run cleanly; the next run picks up there.
 const FRAMES = [0.12, 0.38, 0.62, 0.88];
 const FRAME_W = 512;
-const BATCH = 6, PER_RUN = 300;
+const BATCH = 6, PER_RUN = 300, PARALLEL = 2;
+const fmtTime = sec => sec < 90 ? `${Math.round(sec)} s` : sec < 5400 ? `${Math.round(sec / 60)} min` : `${(sec / 3600).toFixed(1)} h`;
 
 const keyOf = p => path.resolve(p).toLowerCase();
 const hash = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 16);
@@ -30,16 +31,36 @@ class Library {
     this.thumbs = path.join(dataDir, 'footage-index', 'thumbs');
     this.data = null;
   }
+  // Re-read when the file changed on disk (another run of the app, or the overnight
+  // describe script), so both see each other's descriptions.
   load() {
-    if (this.data) return this.data;
+    let m = 0; try { m = fs.statSync(this.file).mtimeMs; } catch { /* none yet */ }
+    if (this.data && m === this.mtime) return this.data;
+    if (this.data && m) { this.merge(); return this.data; }
     try { this.data = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { this.data = { version: 1, clips: {} }; }
+    this.mtime = m;
     return this.data;
+  }
+  // fold in descriptions saved by someone else since we last read the file
+  merge() {
+    let disk = null;
+    try { disk = JSON.parse(fs.readFileSync(this.file, 'utf8')); } catch { return; }
+    try { this.mtime = fs.statSync(this.file).mtimeMs; } catch { /* gone */ }
+    for (const [k, c] of Object.entries(disk.clips || {})) {
+      const mine = this.data.clips[k];
+      if (!mine) this.data.clips[k] = c;
+      else if (c.desc && !mine.desc && c.size === mine.size) Object.assign(mine, c);
+    }
+    if (disk.stats && (!this.data.stats || disk.stats.clips > this.data.stats.clips)) this.data.stats = disk.stats;
   }
   save() {
     fs.mkdirSync(this.dir, { recursive: true });
-    const tmp = this.file + '.tmp';
+    let m = 0; try { m = fs.statSync(this.file).mtimeMs; } catch { /* none yet */ }
+    if (this.data && m && m !== this.mtime) this.merge();
+    const tmp = this.file + '.' + process.pid + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(this.data));
     fs.renameSync(tmp, this.file);
+    try { this.mtime = fs.statSync(this.file).mtimeMs; } catch { /* fine */ }
   }
 
   // Find every video under the roots. A clip that also exists in a later root (the
@@ -74,11 +95,14 @@ class Library {
   }
 
   status() {
-    const all = Object.values(this.load().clips).filter(c => !c.missing);
+    const d = this.load();
+    const all = Object.values(d.clips).filter(c => !c.missing);
     const todo = all.filter(c => !c.desc && !c.error);
     return {
       total: all.length, described: all.filter(c => c.desc).length, todo: todo.length, failed: all.filter(c => c.error).length,
-      perRun: Math.min(PER_RUN, todo.length), requests: Math.ceil(Math.min(PER_RUN, todo.length) / BATCH), batch: BATCH
+      perRun: Math.min(PER_RUN, todo.length), requests: Math.ceil(Math.min(PER_RUN, todo.length) / BATCH), batch: BATCH,
+      // measured seconds per clip once some have been described; until then a guess
+      secPerClip: d.stats && d.stats.clips >= 12 ? +(d.stats.seconds / d.stats.clips).toFixed(2) : 6, measured: !!(d.stats && d.stats.clips >= 12)
     };
   }
 
@@ -112,14 +136,19 @@ class Library {
   }
 
   // Describe clips that aren't described yet, newest footage first, up to `limit` per run.
-  // Saves after every request, so it can be stopped and picked up later.
-  async describe(settings, { model, onProgress = () => {}, isCancelled = () => false, limit = PER_RUN, batch = BATCH } = {}) {
+  // `parallel` requests at a time. At a usage limit it either stops (keeping what's done)
+  // or, with waitOnLimit, waits and carries on. Saves after every request, so it can be
+  // stopped and picked up later. Measures how long a clip takes, for time estimates.
+  async describe(settings, { model, onProgress = () => {}, isCancelled = () => false, limit = PER_RUN, batch = BATCH, parallel = PARALLEL,
+    waitOnLimit = false, waitMinutes = 20, maxWaitHours = 12, log = () => {} } = {}) {
     const d = this.load();
     const todo = Object.values(d.clips).filter(c => !c.missing && !c.desc && !c.error)
       .sort((a, b) => b.mtime - a.mtime).slice(0, limit);
-    let done = 0, stopped = null;
-    for (let i = 0; i < todo.length && !isCancelled() && !stopped; i += batch) {
-      const group = todo.slice(i, i + batch);
+    const groups = [];
+    for (let i = 0; i < todo.length; i += batch) groups.push(todo.slice(i, i + batch));
+    let done = 0, stopped = null, waited = 0;
+    const t0 = Date.now();
+    const one = async group => {
       const content = [], ok = [];
       for (const c of group) {
         try {
@@ -130,8 +159,9 @@ class Library {
           ok.push(c);
         } catch (e) { c.error = String(e.message).slice(0, 200); done++; }
       }
-      if (ok.length) {
-        content.push({ type: 'text', text: `Describe each of the ${ok.length} clips above. Return one entry per clip, in order, with clip set to its number.` });
+      if (!ok.length) return;
+      content.push({ type: 'text', text: `Describe each of the ${ok.length} clips above. Return one entry per clip, in order, with clip set to its number.` });
+      for (;;) {
         try {
           const r = await claude.ask(settings, { model, system: DESCRIBE_SYSTEM, schema: DESCRIBE_SCHEMA, effort: 'low', withUsage: true, content });
           for (const [k, c] of ok.entries()) {
@@ -140,16 +170,43 @@ class Library {
             const { clip, ...rest } = x;
             Object.assign(c, rest, { indexedAt: new Date().toISOString(), indexedWith: r.model });
           }
+          done += ok.length;
+          return;
         } catch (e) {
+          if (/usage limit/i.test(e.message) && waitOnLimit && waited < maxWaitHours * 60 && !isCancelled()) {
+            log(`Usage limit reached; waiting ${waitMinutes} minutes. (${e.message})`);
+            onProgress({ stage: `Usage limit reached: waiting ${waitMinutes} min, then carrying on (${done}/${todo.length} done)`, pct: done / Math.max(1, todo.length) });
+            for (let m = 0; m < waitMinutes && !isCancelled(); m++) await new Promise(r => setTimeout(r, 60e3));
+            waited += waitMinutes;
+            if (isCancelled()) { stopped = new Error('Cancelled'); return; }
+            continue;
+          }
           // not signed in, usage limit, Claude Code missing, cancelled: stop the run, keep what's done
-          if (/usage limit|signed in|not installed|Could not start|Cancelled|too long/i.test(e.message)) stopped = e;
-          else for (const c of ok) c.error = String(e.message).slice(0, 200);
+          if (/usage limit|signed in|not installed|Could not start|Cancelled|too long/i.test(e.message)) { stopped = e; return; }
+          for (const c of ok) c.error = String(e.message).slice(0, 200);
+          done += ok.length;
+          return;
         }
-        if (!stopped) done += ok.length;
       }
-      this.save();
-      onProgress({ stage: `Describing footage ${done}/${todo.length}: ${path.basename(group.at(-1).path)}`, pct: done / Math.max(1, todo.length) });
-    }
+    };
+    const queue = [...groups];
+    const worker = async () => {
+      while (queue.length && !isCancelled() && !stopped) {
+        const g = queue.shift();
+        const s0 = Date.now();
+        await one(g);
+        if (!stopped) {
+          // seconds per clip, as seen from outside (includes running in parallel)
+          d.stats = d.stats || { clips: 0, seconds: 0 };
+          d.stats.clips += g.length; d.stats.seconds += (Date.now() - s0) / 1000 / parallel;
+        }
+        this.save();
+        const el = (Date.now() - t0) / 1000, rate = done ? el / done : 0;
+        onProgress({ stage: `Describing footage ${done}/${todo.length}${rate ? `, about ${fmtTime(rate * (todo.length - done))} left` : ''}`, pct: done / Math.max(1, todo.length) });
+        log(`${done}/${todo.length} described (${path.basename(g.at(-1).path)})`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(parallel, groups.length)) }, worker));
     this.save();
     if (stopped && !/Cancelled/.test(stopped.message)) throw new Error(`${stopped.message} ${done} clips were described; press Describe again later to continue.`);
     if (isCancelled() || stopped) throw new Error('Cancelled');
@@ -178,4 +235,4 @@ const CLIP_SCHEMA = {
 };
 const DESCRIBE_SCHEMA = { type: 'object', additionalProperties: false, required: ['clips'], properties: { clips: { type: 'array', items: CLIP_SCHEMA } } };
 
-module.exports = { Library, BATCH, PER_RUN };
+module.exports = { Library, BATCH, PER_RUN, PARALLEL, fmtTime };

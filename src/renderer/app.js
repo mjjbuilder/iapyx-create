@@ -248,8 +248,14 @@ VIEWS.library = async el => {
       <p>${st.total} videos and photos found · <b>${st.described}</b> described · ${st.todo} to go${st.failed ? ` · <span class="warn">${st.failed} couldn't be read</span>` : ''}</p>
       <div class="row"><button class="ghost" id="l-scan" ${busy ? 'disabled' : ''}>Look for new footage</button></div>
       <hr>
-      <p class="small muted">Describing shows Claude 4 small frames of each clip, ${st.batch} clips per request, through your Claude subscription. To go easy on your plan's usage limits it does up to ${st.perRun || 300} clips each time you press it${st.requests ? ` (${st.requests} requests)` : ''}, newest footage first. If you hit the limit it stops and keeps what's done; press it again later to continue. Haiku or Sonnet in Setup use less of your limits than Opus.</p>
-      <button id="l-go" ${!st.todo || busy || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('describe') ? 'Describing…' : `Describe ${st.perRun} clip${st.perRun === 1 ? '' : 's'}${st.todo > st.perRun ? ` of ${st.todo}` : ''}`}</button>
+      <p class="small muted">Claude looks at 4 small frames of each clip (or the photo itself), ${st.batch} per request, 2 requests at a time, through your Claude subscription. Newest footage first. It saves as it goes, so you can stop any time and search what's done.</p>
+      <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+        <span>Describe</span><input id="l-count" type="number" min="1" max="${st.todo}" step="50" style="width:90px" value="${Math.min(S.libCount || 300, st.todo) || 0}">
+        <span>of ${st.todo}</span><button class="ghost tiny" id="l-all" ${st.todo ? '' : 'disabled'}>All</button>
+        <span class="small muted" id="l-est"></span></div>
+      <label style="margin-top:6px"><input type="checkbox" id="l-wait" ${S.libWait !== false ? 'checked' : ''}> If I hit my usage limit, wait and keep going (good for overnight or the gym)</label>
+      <button id="l-go" style="margin-top:8px" ${!st.todo || busy || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('describe') ? 'Describing…' : 'Describe'}</button>
+      <p class="small muted" style="margin:6px 0 0">Opus describes best; Haiku or Sonnet (Setup) are faster and use less of your limits. The app has to stay open while it runs.</p>
       ${st.failed ? '<button class="ghost tiny" id="l-retry">Try the unreadable ones again</button>' : ''}
       ${busyKind('describe') || busyKind('libscan') ? progressBar(busyKind('describe') ? 'describe' : 'libscan') : ''}
     </div></div></div>`;
@@ -263,12 +269,23 @@ VIEWS.library = async el => {
   grid();
   $('#l-q', el).oninput = e => { S.libQ = e.target.value; grid(); };
   $('#l-scan', el).onclick = async () => { const r = runJob('library:scan', []); setTimeout(() => S.stage === 'library' && render(), 200); try { await r; } catch { /* toast shown */ } if (S.stage === 'library') render(); };
+  const est = () => {
+    const n = Math.max(0, Math.min(st.todo, +$('#l-count', el).value || 0));
+    const sec = n * st.secPerClip;
+    $('#l-est', el).textContent = n ? `about ${sec < 90 ? Math.round(sec) + ' s' : sec < 5400 ? Math.round(sec / 60) + ' min' : (sec / 3600).toFixed(1) + ' hours'}${st.measured ? '' : ' (a first guess; it learns the real speed as it goes)'}` : '';
+  };
+  est();
+  $('#l-count', el).oninput = () => { S.libCount = +$('#l-count', el).value; est(); };
+  $('#l-all', el).onclick = () => { $('#l-count', el).value = st.todo; S.libCount = st.todo; est(); };
+  $('#l-wait', el).onchange = e => { S.libWait = e.target.checked; };
   $('#l-go', el).onclick = async () => {
-    const r = runJob('library:describe', [], { onProgress: () => {} }); setTimeout(() => S.stage === 'library' && render(), 200);
+    const n = Math.max(1, Math.min(st.todo, +$('#l-count', el).value || 0));
+    const r = runJob('library:describe', [n, $('#l-wait', el).checked], { onProgress: () => {} }); setTimeout(() => S.stage === 'library' && render(), 200);
     try { const x = await r; toast(`Described ${x.described} clips${x.left ? `, ${x.left} to go` : ''}`); } catch { /* toast shown */ }
     if (S.stage === 'library') render();
   };
   if ($('#l-retry', el)) $('#l-retry', el).onclick = async () => { await call('library:retry'); render(); };
+  if (busyKind('describe') && !S.libTimer) S.libTimer = setTimeout(() => { S.libTimer = null; if (S.stage === 'library' && !document.activeElement.matches('input')) render(); }, 30000);
 };
 
 // ---------- 1. title & thumbnail ----------

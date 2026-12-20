@@ -312,10 +312,11 @@ handle('library:scan', () => job('libscan', async progress => {
   progress({ stage: 'Looking through your footage folders…' });
   return lib.scan(settings.get().footageRoots);
 }));
-handle('library:describe', () => job('describe', async (progress, state) => {
+handle('library:describe', (count, wait) => job('describe', async (progress, state) => {
   const s = settings.get();
   state.cancel = () => claude.cancelAll();
-  return lib.describe(s.claude, { model: s.claude.indexModel, onProgress: progress, isCancelled: () => state.cancelled });
+  return lib.describe(s.claude, { model: s.claude.indexModel, onProgress: progress, isCancelled: () => state.cancelled,
+    limit: Math.max(1, +count || 300), waitOnLimit: !!wait });
 }));
 handle('library:clips', () => lib.catalog().sort((a, b) => String(b.date).localeCompare(String(a.date))));
 handle('library:retry', () => { lib.retryFailed(); return lib.status(); });
