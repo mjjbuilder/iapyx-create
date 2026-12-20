@@ -57,7 +57,10 @@ function adopt(p) {
 
 // ---------- jobs ----------
 const jobWaiters = {};
+const endedJobs = new Set();
 api.onJob(d => {
+  if (endedJobs.has(d.id)) return;  // a late message from a job that already ended
+  if (d.done) endedJobs.add(d.id);
   const j = S.jobs[d.id] = { ...(S.jobs[d.id] || {}), ...d };
   const w = jobWaiters[d.id];
   if (!d.done && w && w.onProgress) w.onProgress(j);
@@ -75,7 +78,7 @@ async function runJob(ch, args, hooks = {}) {
 }
 function renderJobs() {
   const list = Object.values(S.jobs).filter(j => !j.done);
-  $('#jobs').innerHTML = list.map(j => `${esc(j.stage || j.kind)}${j.pct != null ? ' ' + Math.round(j.pct * 100) + '%' : ''} <a href="#" data-cancel="${j.id}">cancel</a>`).join(' · ');
+  $('#jobs').innerHTML = list.map(j => `<span class="job" title="${esc(j.stage || j.name || j.kind)}"><span class="spin"></span>${esc(j.name || j.kind)}${j.pct ? ' ' + Math.round(j.pct * 100) + '%' : ''} <a href="#" data-cancel="${j.id}" title="Stop this">Stop</a></span>`).join('');
   for (const j of list) { const bar = $(`[data-bar="${j.kind}"]`); if (bar) { bar.style.width = Math.round((j.pct || 0) * 100) + '%'; const l = $(`[data-barlabel="${j.kind}"]`); if (l) l.textContent = j.stage || ''; } }
 }
 document.addEventListener('click', e => { const c = e.target.closest('[data-cancel]'); if (c) { e.preventDefault(); api.invoke('job:cancel', c.dataset.cancel); } });
@@ -94,8 +97,6 @@ function renderNav() {
   nav.innerHTML = h;
 }
 $('#stages').addEventListener('click', e => { const b = e.target.closest('[data-stage]'); if (b) go(b.dataset.stage); });
-$('#btn-setup').onclick = () => go('setup');
-$('#btn-projects').onclick = () => go('home');
 
 function go(stage) { flushSave(); S.stage = stage; $('#main').scrollTop = 0; render(); }
 
@@ -237,14 +238,14 @@ VIEWS.library = async el => {
   const st = await call('library:status');
   const busy = busyKind('libscan') || busyKind('describe');
   const all = await api.invoke('library:clips').catch(() => []);
-  el.innerHTML = head('Footage library', 'Your footage, described by Claude, so the app can find b-roll that matches what you say.') + `
+  el.innerHTML = head('Footage library', 'Your videos and photos, described by Claude, so the app can find b-roll that matches what you say.') + `
   <div class="cols"><div>
     <div class="card"><h3>Search</h3><input id="l-q" style="width:100%" placeholder="Search descriptions, e.g. drone, dinner, hospital, garage" value="${esc(S.libQ || '')}">
       <div class="thumbs" id="l-grid" style="margin-top:12px"></div><p class="small muted" id="l-more"></p></div>
   </div><div>
     <div class="card"><h3>Index</h3>
       <p class="small muted">Looks in: ${(st.roots || []).map(esc).join(', ') || 'no footage folders set (Setup)'}. A clip on both drives is listed once.</p>
-      <p>${st.total} videos found · <b>${st.described}</b> described · ${st.todo} to go${st.failed ? ` · <span class="warn">${st.failed} couldn't be read</span>` : ''}</p>
+      <p>${st.total} videos and photos found · <b>${st.described}</b> described · ${st.todo} to go${st.failed ? ` · <span class="warn">${st.failed} couldn't be read</span>` : ''}</p>
       <div class="row"><button class="ghost" id="l-scan" ${busy ? 'disabled' : ''}>Look for new footage</button></div>
       <hr>
       <p class="small muted">Describing shows Claude 4 small frames of each clip, ${st.batch} clips per request, through your Claude subscription. To go easy on your plan's usage limits it does up to ${st.perRun || 300} clips each time you press it${st.requests ? ` (${st.requests} requests)` : ''}, newest footage first. If you hit the limit it stops and keeps what's done; press it again later to continue. Haiku or Sonnet in Setup use less of your limits than Opus.</p>
@@ -255,7 +256,7 @@ VIEWS.library = async el => {
   const grid = () => {
     const q = (S.libQ || '').toLowerCase().split(/\s+/).filter(Boolean);
     const hits = all.filter(c => q.every(w => (c.desc + ' ' + (c.tags || []).join(' ') + ' ' + c.date + ' ' + c.path).toLowerCase().includes(w)));
-    $('#l-grid', el).innerHTML = hits.slice(0, 120).map(c => `<div class="thumb" title="${esc(c.path)}" data-show="${esc(c.path)}">${c.thumb ? `<img src="${api.fileUrl(c.thumb)}">` : ''}<div class="cap" style="white-space:normal">${esc(c.date)} · ${clock(c.dur)}<br>${esc(c.desc)}</div></div>`).join('');
+    $('#l-grid', el).innerHTML = hits.slice(0, 120).map(c => `<div class="thumb" title="${esc(c.path)}" data-show="${esc(c.path)}">${c.thumb ? `<img src="${api.fileUrl(c.thumb)}">` : ''}<div class="cap" style="white-space:normal">${esc(c.date)} · ${c.photo ? 'photo' : clock(c.dur)}<br>${esc(c.desc)}</div></div>`).join('');
     $('#l-more', el).textContent = hits.length > 120 ? `Showing 120 of ${hits.length}. Search to narrow it down.` : hits.length ? '' : all.length ? 'No matches.' : 'Nothing described yet.';
     $$('[data-show]', el).forEach(t => { t.onclick = () => call('shell:show', t.dataset.show); });
   };
@@ -329,9 +330,9 @@ VIEWS.footage = async el => {
   el.innerHTML = head('Footage & music', 'Point at the folder you filmed into, add your music, and put it together.') + `
   <div class="grid2"><div>
     <div class="card"><h3>Footage folder</h3>
-      <div class="row"><span class="grow small" style="flex:1">${p.footageFolder ? esc(p.footageFolder) : '<span class="muted">Not picked yet</span>'}</span>
-        <button class="ghost" id="f-pick">${p.footageFolder ? 'Change' : 'Pick folder'}</button>${p.footageFolder ? '<button class="ghost" id="f-rescan">Rescan</button>' : ''}</div>
-      <p class="small muted">Every video in the folder (and its subfolders) is used, in filename order, which is the order your camera recorded them.</p>
+      <div class="row"><input id="f-path" style="flex:1" placeholder="Paste a folder path, or press Browse" value="${esc(p.footageFolder || '')}">
+        <button class="ghost" id="f-pick">Browse</button><button class="ghost" id="f-use">${p.footageFolder ? 'Rescan' : 'Use'}</button></div>
+      <p class="small muted">Every video in the folder (and its subfolders) is used, in filename order, which is the order your camera recorded them. With two cameras, give each its own subfolder.</p>
       <div class="list" style="max-height:340px;overflow:auto">${p.clips.map(c => `<div class="item"><span class="grow">${esc(c.name)}</span><span class="small muted">${clock(c.duration)} · ${c.width}×${c.height}${c.hasAudio ? '' : ' · no sound'}</span></div>`).join('')}</div>
       ${p.clips.length ? `<p class="small muted">${p.clips.length} clip${p.clips.length > 1 ? 's' : ''}, ${clock(len)} in total.</p>` : ''}
       <div id="f-cams"></div></div>
@@ -345,11 +346,13 @@ VIEWS.footage = async el => {
         <label class="block">Silence level (dB, lower = only true silence)<input type="number" step="1" max="-10" min="-70" data-p="cut.noiseDb"></label>
       </div></div>
   </div><div>
-    <div class="card"><h3>Music</h3><p class="small muted">Your music files. They're copied into the project; your originals aren't touched. The app listens to each one (energy, tempo, quiet and big parts) so Claude can match songs to moments on the Review page. Until then they play in order.</p>
+    <div class="card"><h3>Music</h3><p class="small muted">Point at a folder with your songs. The app listens to each one (energy, tempo, quiet and big parts) so Claude can match songs to moments on the Review page. Until then they play in order.</p>
       <div class="list">${p.music.map((m, i) => `<div class="item"><span class="grow">${esc(m.name)}<div class="small muted" data-mfeel="${esc(m.src)}"></div></span><span class="small muted">${clock(m.duration)}</span>
         <button class="ghost tiny" data-mplay="${i}">▶</button><button class="ghost tiny" data-mup="${i}" ${i ? '' : 'disabled'}>↑</button><button class="ghost tiny" data-mdel="${i}">Remove</button></div>`).join('')}</div>
       <audio id="m-audio" controls style="width:100%;margin:6px 0;${p.music.length ? '' : 'display:none'}"></audio>
-      <div class="row"><button class="ghost" id="m-add">Add music files</button></div>
+      <div class="row"><input id="m-path" style="flex:1" placeholder="Music folder: paste a path, or press Browse" value="${esc(p.musicFolder || '')}">
+        <button class="ghost" id="m-pick">Browse</button><button class="ghost" id="m-use">${p.musicFolder ? 'Rescan' : 'Use'}</button></div>
+      <p class="small muted" style="margin:4px 0 0">Every song in the folder is used where it is, nothing is copied. <a href="#" id="m-add">Or add single files</a></p>
       <hr>
       <label class="block"><span>Music level under your voice: <b id="m-vol">${p.musicMix.volume}</b></span><input type="range" min="0" max="60" step="1" data-p="musicMix.volume"></label>
       <label style="margin-top:8px"><input type="checkbox" data-p="musicMix.duck"> Dip the music while you talk</label>
@@ -360,17 +363,42 @@ VIEWS.footage = async el => {
       ${busyKind('assemble') ? progressBar('assemble') : ''}</div>
   </div></div>`;
   bind(el, inp => { if (inp.dataset.p === 'musicMix.volume') $('#m-vol', el).textContent = inp.value; });
-  const pick = async () => {
-    const d = await call('dialog:folder', 'Folder with your footage', p.footageFolder || (S.settings.footageRoots || [])[0]); if (!d) return;
-    adopt(await runJob('footage:set', [S.dir, d])); if (S.stage === 'footage') render();
+  // folders: browse, or paste a path (handy when the folder dialog misbehaves)
+  const useFolder = async (input, ch, label) => {
+    const d = input.value.trim().replace(/^"|"$/g, '');
+    if (!d) return toast(`Paste the ${label} folder's path first, or press Browse.`, true);
+    if (!await call('path:check', d)) return toast(`Can't find that folder: ${d}`, true);
+    setTimeout(() => S.stage === 'footage' && render(), 200);
+    try { adopt(await runJob(ch, [S.dir, d])); } catch { /* toast shown */ }
+    if (S.stage === 'footage') render();
   };
-  $('#f-pick', el).onclick = pick;
-  if ($('#f-rescan', el)) $('#f-rescan', el).onclick = async () => { adopt(await runJob('footage:rescan', [S.dir])); if (S.stage === 'footage') render(); };
-  $('#m-add', el).onclick = async () => {
+  const browse = async (input, title, start, ch, label) => {
+    let d = null;
+    try { d = await call('dialog:folder', title, start || undefined); } catch (e) { toast('The folder picker did not open. Paste the path into the box instead.', true); }
+    if (d) { input.value = d; useFolder(input, ch, label); }
+  };
+  $('#f-pick', el).onclick = () => browse($('#f-path', el), 'Folder with your footage', p.footageFolder || (S.settings.footageRoots || [])[0], 'footage:set', 'footage');
+  $('#f-use', el).onclick = () => useFolder($('#f-path', el), 'footage:set', 'footage');
+  $('#f-path', el).onkeydown = e => { if (e.key === 'Enter') useFolder(e.target, 'footage:set', 'footage'); };
+  $('#m-pick', el).onclick = () => browse($('#m-path', el), 'Folder with your music', p.musicFolder || p.footageFolder, 'music:folder', 'music');
+  $('#m-use', el).onclick = () => useFolder($('#m-path', el), 'music:folder', 'music');
+  $('#m-path', el).onkeydown = e => { if (e.key === 'Enter') useFolder(e.target, 'music:folder', 'music'); };
+  $('#m-add', el).onclick = async e => {
+    e.preventDefault();
     const f = await call('dialog:files', 'Music files', ['audio']); if (!f.length) return;
     await flushSave(); adopt(await call('music:add', S.dir, f)); render();
   };
-  if (p.music.length && !busyKind('listen')) runJob('music:analyze', [S.dir]).then(list => {
+  const songsKey = S.dir + '|' + p.music.map(m => m.src).join('|');
+  const showFeel = list => {
+    for (const t of list) {
+      const d = $$('[data-mfeel]', el).find(x => x.dataset.mfeel === t.src); if (!d) continue;
+      const big = t.sections.filter(x => x.label === 'peak').length, feel = t.energy < 30 ? 'calm' : t.energy < 55 ? 'medium energy' : 'high energy';
+      d.textContent = `${t.bpm ? t.bpm + ' bpm · ' : ''}${feel}${big ? ` · ${big} big part${big > 1 ? 's' : ''}` : ''} · ${t.sections.map(x => x.label).join(' → ')}`;
+    }
+  };
+  if (S.feel && S.feel.key === songsKey) showFeel(S.feel.list);
+  else if (p.music.length && !busyKind('listen')) runJob('music:analyze', [S.dir]).then(list => {
+    S.feel = { key: songsKey, list };
     if (S.stage !== 'footage') return;
     for (const t of list) {
       const d = $$('[data-mfeel]', el).find(x => x.dataset.mfeel === t.src); if (!d) continue;

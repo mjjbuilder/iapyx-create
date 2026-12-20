@@ -105,13 +105,15 @@ const near = (a, b, tol, msg) => assert(Math.abs(a - b) <= tol, `${msg}: ${a} vs
   const drone = path.join(life, 'drone.mp4'), phone = path.join(life, 'phone.mov');
   await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'mandelbrot=s=1280x720:r=30', '-t', '6', '-c:v', 'libx264', '-preset', 'ultrafast', drone]);
   await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc=s=720x1280:r=30:d=6', '-c:v', 'libx264', '-preset', 'ultrafast', phone]);
+  const photo = path.join(life, 'IMG_0001.JPG');
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=0x2060ff:s=1600x1200', '-frames:v', '1', photo]);
   const lib = new Library(path.join(tmp, 'appdata'));
   const st = lib.scan([path.join(D, 'Footage'), path.join(E, 'Footage')], { minSize: 0 });
   assert(st.total >= 4, 'library finds the videos: ' + st.total);
   // check frame grabbing for real
   for (const c of Object.values(lib.load().clips)) {
     const frames = await lib.frames(c);
-    assert(frames.length === 4 && frames[0][0] === 0xff && frames[0][1] === 0xd8, 'frames are JPEGs');
+    assert(frames.length === (c.photo ? 1 : 4) && frames[0][0] === 0xff && frames[0][1] === 0xd8, 'frames are JPEGs');
     c.desc = path.basename(c.path) === 'drone.mp4' ? 'drone flying over a desert' : 'clip ' + path.basename(c.path); c.tags = [];
   }
   lib.save();
@@ -130,21 +132,22 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   for (const c of Object.values(lib.load().clips)) { delete c.desc; delete c.error; }
   const dres = await lib.describe({ cliPath: fakeCli }, { model: 'claude-haiku-5-5', batch: 2 });
   assert.strictEqual(dres.left, 0, 'all described: ' + JSON.stringify(dres));
-  assert(Object.values(lib.load().clips).every(c => /of 2, 8 frames|of 1, 4 frames/.test(c.desc)), 'batched with frames: ' + Object.values(lib.load().clips).map(c => c.desc));
+  assert(Object.values(lib.load().clips).every(c => /of 2, [5-8] frames|of 1, [14] frames/.test(c.desc)), 'batched with frames: ' + Object.values(lib.load().clips).map(c => c.desc));
   const claudeCli = require('../src/core/claude');
   const t = await claudeCli.ask({ cliPath: fakeCli }, { system: 'x', prompt: 'Clip 1: hi', schema: { type: 'object' } });
   assert.strictEqual(t.clips.length, 1, 'ask returns structured output');
   for (const c of Object.values(lib.load().clips)) c.desc = path.basename(c.path) === 'drone.mp4' ? 'drone flying over a desert' : 'clip ' + path.basename(c.path);
   lib.save();
   const catalog = lib.catalog({ exclude: [p.footageFolder] });
-  assert(catalog.length === 2 && !catalog.some(c => c.path.includes('Talking Head')), 'own footage excluded from b-roll');
+  assert(catalog.length === 3 && catalog.filter(c => c.photo).length === 1 && !catalog.some(c => c.path.includes('Talking Head')), 'own footage excluded from b-roll');
   await edit.assemble(p);
   const tr = transcript.estimate(dir, p, 'Hook line one. The drone flew far. We built it in a garage.');
   const lines = transcript.linesForEdit(p, tr);
   assert(lines.length >= 2 && lines[0].text.startsWith('Hook'), JSON.stringify(lines));
   const dr = catalog.find(c => c.path === drone), ph = catalog.find(c => c.path === phone);
-  p.broll = edit.anchorBroll(p, [{ at: 0.5, dur: 1.2, id: dr.id, srcIn: 1, why: 'drone' }, { at: 2.6, dur: 1.5, id: ph.id, srcIn: 0, why: 'garage' }, { at: 1, dur: 2, id: 'nope', srcIn: 0, why: '' }], catalog);
-  assert.strictEqual(p.broll.length, 2, 'unknown ids dropped');
+  p.broll = edit.anchorBroll(p, [{ at: 0.5, dur: 1.2, id: dr.id, srcIn: 1, why: 'drone' }, { at: 2.6, dur: 1.5, id: ph.id, srcIn: 0, why: 'garage' }, { at: 4.6, dur: 1, id: catalog.find(c => c.photo).id, srcIn: 3, why: 'photo' }, { at: 1, dur: 2, id: 'nope', srcIn: 0, why: '' }], catalog);
+  assert.strictEqual(p.broll.length, 3, 'unknown ids dropped');
+  assert.strictEqual(p.broll.find(b => b.photo).srcIn, 0, 'photos start at 0');
   const pl0 = edit.brollPlacements(p);
   near(pl0[0].at, 0.5, 0.01, 'placement maps back to edit time');
   const pcs = pieces(p.segments[0], p.broll);
@@ -244,6 +247,18 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   const { out: px0 } = await media.run(media.ffmpegPath(), ['-v', 'error', '-ss', '0.5', '-i', mcPrev.file, '-frames:v', '1', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { binary: true });
   assert(!(px0[0] > 150 && px0[1] < 90), 'starts on the front camera');
   // a revision keeps angles only where the side camera covers
+  // music from a folder, used in place and backed up with the project
+  const mfold = path.join(tmp, 'My Music'); fs.mkdirSync(path.join(mfold, 'calm'), { recursive: true });
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'sine=f=300:d=3', path.join(mfold, 'calm', 'b.mp3')]);
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'sine=f=500:d=3', path.join(mfold, 'a.wav')]);
+  fs.writeFileSync(path.join(mfold, 'notes.txt'), 'not a song');
+  await edit.scanMusic(mp, mfold);
+  assert.deepStrictEqual(mp.music.map(m => m.name), ['a.wav', path.join('calm', 'b.mp3')], 'songs from the folder');
+  assert(!fs.existsSync(path.join(mcDir, 'assets', 'music', 'a.wav')), 'not copied');
+  const mpl = archive.plan(mcDir, mp, { ...S, masterRoot: tmp });
+  assert(mpl.jobs.some(j => j.dest.endsWith(path.join('Music', 'calm', 'b.mp3'))), 'music folder backed up with the project');
+  const mcMix = await new Builder(mcDir, mp).build('preview', path.join(mcDir, '.iapyx', 'music.mp4'));
+  assert((await media.probe(mcMix.file)).hasAudio, 'plays music from the folder');
   front.alt[0].to = 18;  // pretend the side camera stopped at 18 s
   const ve = edit.validateEdit(mp, { segments: [{ clip: front.id, in: 1, out: 3, angle: 'side' }, { clip: front.id, in: 19, out: 19.9, angle: 'side' }] });
   assert.strictEqual(ve.segments[0].angle, 'side'); assert.strictEqual(ve.segments[1].angle, undefined, 'no side angle past its coverage');

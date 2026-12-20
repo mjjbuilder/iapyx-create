@@ -30,7 +30,7 @@ function emptyProject(name) {
     name,
     workingTitle: '',
     thumbnail: '',
-    footageFolder: '',
+    footageFolder: '', musicFolder: '',
     clips: [],            // [{id, src, name, duration, width, height, fps, hasAudio, created}]
     music: [],            // [{src (relative), name, duration}]
     cut: { removePauses: true, pickTakes: true, noiseDb: -35, minPause: 0.6, pad: 0.15 },

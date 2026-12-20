@@ -69,6 +69,28 @@ async function addMusic(dir, p, files) {
   return p;
 }
 
+// Music from a folder: every audio file in it (and its subfolders), used where it is
+// (not copied). Songs keep their order if they were there before; new ones go last.
+async function scanMusic(p, folder) {
+  if (!folder || !fs.existsSync(folder)) throw new Error('That music folder was not found. Is the drive plugged in?');
+  const files = media.walk(folder).filter(f => media.kindOf(f) === 'audio')
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+  const old = new Map((p.music || []).map(m => [String(m.src).toLowerCase(), m]));
+  const keep = [], added = [];
+  for (const f of files) {
+    const known = old.get(f.toLowerCase());
+    if (known) { keep.push(known); continue; }
+    const info = await media.probe(f).catch(() => null);
+    if (!info || !info.duration) continue;
+    added.push({ src: f, name: path.relative(folder, f), duration: info.duration });
+  }
+  keep.sort((a, b) => (p.music || []).indexOf(a) - (p.music || []).indexOf(b));
+  p.musicFolder = folder;
+  p.music = [...keep, ...added];
+  p.musicPlan = (p.musicPlan || []).filter(c => p.music.some(m => m.src === c.track));
+  return p;
+}
+
 // Clips -> segments. With removePauses each clip is split into its speaking parts:
 // silences longer than minPause are cut, keeping `pad` seconds around speech.
 async function assemble(p, onProgress = () => {}) {
@@ -198,7 +220,7 @@ function anchorBroll(p, items, catalog) {
     if (!a) continue;
     const dur = Math.max(1, Math.min(+it.dur || 3, 12, c.dur || 12));
     const srcIn = Math.max(0, Math.min(+it.srcIn || 0, Math.max(0, (c.dur || dur) - dur)));
-    out.push({ id: 'b' + Math.random().toString(36).slice(2, 8), clip: a.clip, t: a.t, dur: round(dur), src: c.path, srcIn: round(srcIn), lib: c.id, why: String(it.why || '').slice(0, 200), desc: c.desc });
+    out.push({ id: 'b' + Math.random().toString(36).slice(2, 8), clip: a.clip, t: a.t, dur: round(dur), src: c.path, srcIn: c.photo ? 0 : round(srcIn), lib: c.id, why: String(it.why || '').slice(0, 200), desc: c.desc, ...(c.photo ? { photo: true } : {}) });
   }
   return out;
 }
@@ -287,4 +309,4 @@ function takesToSegments(p, picks, transcripts) {
   return segs;
 }
 
-module.exports = { takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };
+module.exports = { scanMusic, takesToSegments, posOf, cuePlacements, anchorCues, brollPlacements, anchorAt, anchorBroll, scanFootage, addMusic, assemble, locate, cutRange, snapshot, undo, validateEdit, totalLength, segLen, fpsOf, round };

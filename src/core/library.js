@@ -1,4 +1,4 @@
-// Footage index: every video in your footage folders, described by Claude from a few
+// Footage index: every video and photo in your footage folders, described by Claude from a few
 // still frames, so clips that match what you're saying can be found later.
 //
 // The index is app-wide (all projects share it) and lives in the app's data folder:
@@ -51,21 +51,23 @@ class Library {
     for (const r of roots) {
       if (!r || !fs.existsSync(r)) continue;
       for (const f of media.walk(r, 200000)) {
-        if (media.kindOf(f) !== 'video') continue;
+        const kind = media.kindOf(f);
+        if (kind !== 'video' && kind !== 'image') continue;
+        if (kind === 'image' && /\.(heic)$/i.test(f)) continue;  // ffmpeg can't read iPhone HEIC photos
         if (exclude.some(x => keyOf(f).startsWith(keyOf(x) + path.sep) || keyOf(f) === keyOf(x))) continue;
         let st; try { st = fs.statSync(f); } catch { continue; }
-        if (st.size < minSize) continue; // skip tiny accidental clips
+        if (st.size < (kind === 'image' ? Math.min(minSize, 50e3) : minSize)) continue; // skip tiny accidental clips and icons
         const dup = path.basename(f).toLowerCase() + ':' + st.size;
         if (seen.has(dup)) continue;
         seen.set(dup, f);
-        found.push({ path: f, size: st.size, mtime: st.mtimeMs, root: r });
+        found.push({ path: f, size: st.size, mtime: st.mtimeMs, root: r, kind });
       }
     }
     const keys = new Set(found.map(x => keyOf(x.path)));
     for (const k of Object.keys(d.clips)) if (!keys.has(k)) d.clips[k].missing = true; else delete d.clips[k].missing;
     for (const x of found) {
       const k = keyOf(x.path), old = d.clips[k];
-      if (!old || old.size !== x.size) d.clips[k] = { path: x.path, size: x.size, mtime: x.mtime, root: x.root, folder: path.relative(x.root, path.dirname(x.path)) };
+      if (!old || old.size !== x.size) d.clips[k] = { path: x.path, size: x.size, mtime: x.mtime, root: x.root, folder: path.relative(x.root, path.dirname(x.path)), ...(x.kind === 'image' ? { photo: true } : {}) };
     }
     this.save();
     return this.status();
@@ -81,6 +83,18 @@ class Library {
   }
 
   async frames(c) {
+    if (c.photo) {
+      // a photo is its own single frame; as b-roll it can hold for up to 8 s
+      const { out: buf } = await media.run(media.ffmpegPath(), ['-hide_banner', '-nostdin', '-v', 'error', '-i', c.path,
+        '-frames:v', '1', '-vf', `scale=${FRAME_W}:-2`, '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '5', '-'], { binary: true });
+      if (!buf || !buf.length) throw new Error('could not read the photo');
+      const info = await media.probe(c.path).catch(() => ({}));
+      Object.assign(c, { duration: 8, width: info.width, height: info.height, created: c.created || new Date(c.mtime).toISOString() });
+      fs.mkdirSync(this.thumbs, { recursive: true });
+      c.thumb = path.join(this.thumbs, hash(keyOf(c.path)) + '.jpg');
+      fs.writeFileSync(c.thumb, buf);
+      return [buf];
+    }
     const info = await media.probe(c.path);
     Object.assign(c, { duration: info.duration, width: info.width, height: info.height, created: info.created || new Date(c.mtime).toISOString() });
     const out = [];
@@ -110,7 +124,8 @@ class Library {
       for (const c of group) {
         try {
           const frames = await this.frames(c);
-          content.push({ type: 'text', text: `Clip ${ok.length + 1}: ${c.folder ? c.folder + path.sep : ''}${path.basename(c.path)}, ${c.duration.toFixed(1)} s, recorded ${String(c.created).slice(0, 10)}. ${frames.length} frames spread across it:` },
+          content.push({ type: 'text', text: c.photo ? `Clip ${ok.length + 1}: a photo, ${c.folder ? c.folder + path.sep : ''}${path.basename(c.path)}, dated ${String(c.created).slice(0, 10)}:`
+            : `Clip ${ok.length + 1}: ${c.folder ? c.folder + path.sep : ''}${path.basename(c.path)}, ${c.duration.toFixed(1)} s, recorded ${String(c.created).slice(0, 10)}. ${frames.length} frames spread across it:` },
             ...frames.map(b => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b.toString('base64') } })));
           ok.push(c);
         } catch (e) { c.error = String(e.message).slice(0, 200); done++; }
@@ -148,7 +163,7 @@ class Library {
     return Object.values(this.load().clips)
       .filter(c => c.desc && !c.missing && !exclude.some(x => keyOf(c.path).startsWith(keyOf(x))))
       .map(c => ({ id: hash(keyOf(c.path)).slice(0, 8), path: c.path, date: String(c.created || '').slice(0, 10), dur: +(c.duration || 0).toFixed(1),
-        desc: c.desc, tags: c.tags, quality: c.quality, people: c.people, thumb: c.thumb }));
+        desc: c.desc, tags: c.tags, quality: c.quality, people: c.people, thumb: c.thumb, ...(c.photo ? { photo: true } : {}) }));
   }
   byId(id) { return this.catalog().find(c => c.id === id); }
 }

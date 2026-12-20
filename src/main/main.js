@@ -60,20 +60,34 @@ const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send
 const handle = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args));
 
 // Background job; progress goes to the 'job' channel.
+// Once a job has ended (or been cancelled) it sends nothing more, so the bar at the
+// top never keeps a finished job around.
+const JOB_NAMES = { scan: 'Reading footage', assemble: 'Putting it together', preview: 'Building the preview', revise: 'Revising from notes',
+  broll: 'Finding b-roll', score: 'Matching music', listen: 'Listening to your music', render: 'Rendering', archive: 'Archiving',
+  describe: 'Describing footage', libscan: 'Looking for footage', transcribe: 'Transcribing', notes: 'Script notes' };
 function job(kind, fn) {
   const id = kind + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-  const state = { cancelled: false, cancel: null };
+  const state = { cancelled: false, cancel: null, ended: false };
+  const name = JOB_NAMES[kind] || kind;
+  const end = msg => { if (state.ended) return; state.ended = true; jobs.delete(id); send('job', { id, kind, name, done: true, ...msg }); };
+  state.end = end;
   jobs.set(id, state);
-  const progress = p => send('job', { ...p, id, kind });
-  progress({ stage: 'Starting', pct: 0 });
+  const progress = p => { if (!state.ended) send('job', { ...p, id, kind, name }); };
+  progress({ stage: name + '…', pct: 0 });
   Promise.resolve()
     .then(() => fn(progress, state))
-    .then(result => send('job', { id, kind, done: true, result }))
-    .catch(e => send('job', { id, kind, done: true, error: e.message || String(e) }))
-    .finally(() => jobs.delete(id));
+    .then(result => end(state.cancelled ? { error: 'Cancelled' } : { result }))
+    .catch(e => end({ error: state.cancelled ? 'Cancelled' : (e.message || String(e)) }));
   return id;
 }
-handle('job:cancel', id => { const j = jobs.get(id); if (j) { j.cancelled = true; if (j.cancel) j.cancel(); } });
+handle('job:cancel', id => {
+  const j = jobs.get(id);
+  if (!j) return send('job', { id, done: true, error: 'Cancelled' });
+  j.cancelled = true;
+  try { if (j.cancel) j.cancel(); } catch { /* already stopped */ }
+  // take it off the screen right away; the work stops at its next safe point
+  j.end({ error: 'Cancelled' });
+});
 
 // One job at a time per project for anything that rewrites project.json, so two
 // buttons pressed quickly can't overwrite each other's changes.
@@ -158,6 +172,13 @@ handle('footage:rescan', dir => job('scan', progress => locked(dir, async () => 
   await multicam.detectCameras(p);
   return save(dir, p);
 })));
+handle('music:folder', (dir, folder) => job('scan', progress => locked(dir, async () => {
+  const p = load(dir);
+  progress({ stage: 'Reading your music folder…' });
+  await edit.scanMusic(p, folder || p.musicFolder);
+  return save(dir, p);
+})));
+handle('path:check', f => { try { return fs.statSync(f).isDirectory(); } catch { return false; } });
 handle('music:add', (dir, files) => locked(dir, async () => { const p = load(dir); await edit.addMusic(dir, p, files); return save(dir, p); }));
 
 // "Put it together": find the cameras and line them up, pick the best takes (or just
@@ -169,6 +190,7 @@ handle('edit:assemble', dir => job('assemble', async (progress, state) => {
     const p = load(dir);
     if (!p.clips.length) throw new Error('No videos in the footage folder yet.');
     await multicam.detectCameras(p);
+    if (p.musicFolder && fs.existsSync(p.musicFolder)) await edit.scanMusic(p, p.musicFolder);
     return save(dir, p);
   });
   // line up the side camera (cached per clip, so a second run is quick)
@@ -361,8 +383,8 @@ async function previewFrames(dir, total, n = 12) {
   }
   return frames;
 }
-handle('music:analyze', dir => job('listen', async progress => {
-  const tracks = await trackProfiles(dir, load(dir), progress);
+handle('music:analyze', dir => job('listen', async (progress, state) => {
+  const tracks = await trackProfiles(dir, load(dir), x => { if (state.cancelled) throw new Error('Cancelled'); progress(x); });
   return tracks.map(t => ({ src: t.src, name: t.name, duration: t.duration, bpm: t.a.bpm, energy: t.a.loudness, brightness: t.a.brightness, sections: t.a.sections }));
 }));
 handle('music:cues', dir => edit.cuePlacements(load(dir)));

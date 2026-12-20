@@ -62,6 +62,11 @@ function plan(dir, p, s) {
   const projectDest = path.join(archive, '_Master Backup', projRel);
   const skip = (q, e) => e.name === '.iapyx' || e.name.endsWith('.tmp') || e.name.endsWith('.part.mp4');
   for (const f of listFiles(dir, skip)) jobs.push({ kind: 'project', src: f, dest: path.join(projectDest, path.relative(dir, f)) });
+  // songs used from a music folder outside the project are backed up with it, under Music
+  for (const m of p.music || []) {
+    if (!path.isAbsolute(m.src) || under(m.src, dir) || !fs.existsSync(m.src)) continue;
+    jobs.push({ kind: 'project', src: m.src, dest: path.join(projectDest, 'Music', p.musicFolder && under(m.src, p.musicFolder) ? path.relative(p.musicFolder, m.src) : path.basename(m.src)) });
+  }
 
   let bytes = 0;
   for (const j of jobs) {

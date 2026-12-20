@@ -135,7 +135,9 @@ class Builder {
           const fade = Math.min(0.012, L / 4);
           const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
           const args = ['-y'];
-          if (br) args.push('-ss', bIn.toFixed(3), '-t', String(L), '-i', br.src);
+          const still = br && (br.photo || /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(br.src));
+          if (still) args.push('-loop', '1', '-framerate', String(fps), '-t', String(L), '-i', br.src);
+          else if (br) args.push('-ss', bIn.toFixed(3), '-t', String(L), '-i', br.src);
           else if (sf) args.push('-ss', sIn.toFixed(3), '-t', String(L), '-i', sf.clip.src);
           args.push('-ss', String(pc.a), '-t', String(L), '-i', clip.src);
           const ai = br || sf ? 1 : 0;

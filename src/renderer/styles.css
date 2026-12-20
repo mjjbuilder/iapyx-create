@@ -17,7 +17,11 @@ p { margin: 0 0 10px; } a { color: var(--blue); }
 header#top { display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .logo { height: 26px; } .appname { font-family: var(--head); font-weight: 700; font-size: 17px; margin-left: -6px; }
 .projname { color: var(--muted); font-family: var(--head); margin-left: 12px; } .spacer { flex: 1; }
-.jobs { font-size: 12px; color: var(--muted); max-width: 420px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.jobs { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; max-width: 60vw; }
+.jobs .job { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid rgba(255,255,255,.1); border-radius: 999px; white-space: nowrap; }
+.jobs .job a { color: var(--muted); }
+.jobs .spin { width: 9px; height: 9px; border-radius: 50%; border: 2px solid rgba(105,146,191,.35); border-top-color: #6992bf; animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 
 #body { display: grid; grid-template-columns: 210px 1fr; min-height: 0; }
 nav#stages { border-right: 1px solid var(--line); padding: 12px 8px; overflow: auto; }

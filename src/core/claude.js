@@ -200,7 +200,7 @@ Return the complete new edit (all segments, not just changed ones), the full gra
 }
 
 function catalogText(catalog) {
-  return catalog.map(c => `${c.id} | ${c.date} | ${c.dur} | ${String(c.desc).replace(/\s+/g, ' ')} | ${(c.tags || []).join(', ')}${c.quality && !/^usable/i.test(c.quality) ? ' | ' + c.quality : ''}`).join('\n');
+  return catalog.map(c => `${c.id} | ${c.date} | ${c.photo ? 'photo' : c.dur} | ${String(c.desc).replace(/\s+/g, ' ')} | ${(c.tags || []).join(', ')}${c.quality && !/^usable/i.test(c.quality) ? ' | ' + c.quality : ''}`).join('\n');
 }
 
 const BROLL_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'broll'],
@@ -212,7 +212,7 @@ Pick clips that show what he is talking about at that moment: the places, people
 
 Each pick: at = preview second where it starts (at the start of the words it illustrates), dur = 2 to 8 seconds, id = clip id from the catalog, srcIn = second inside the clip to start from (stay within its length), why = a few words on what it shows and which line it goes with. summary: one or two sentences for the creator.
 
-Footage catalog, one clip per line: id | date | seconds | description | tags | quality problems if any`;
+Footage catalog, one clip per line: id | date | seconds (or photo) | description | tags | quality problems if any. A photo can be used as a still for 2 to 6 seconds (srcIn 0).`;
 
 async function matchBroll(settings, p, lines, catalog, { existing = [], ask: extra = '' } = {}) {
   // test hook: a canned answer instead of a real API call
