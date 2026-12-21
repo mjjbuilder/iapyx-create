@@ -233,8 +233,8 @@ class Builder {
           const tf = vIn === 'flash' ? `fade=t=in:st=0:d=${td.toFixed(3)}:color=white` : vIn ? `fade=t=in:st=0:d=${td.toFixed(3)}` : null;
           const of = vOut ? `fade=t=out:st=${Math.max(0, L - Math.min(0.3, L / 3)).toFixed(3)}:d=${Math.min(0.3, L / 3).toFixed(3)}` : null;
           const vf = [fit, zf, 'setsar=1', `fps=${fps}`, br ? null : mName ? [`lut3d=file=${mName}`, grade.filter(g, { lutName, logName: grade.ensureLog(await withRange(g, sf.clip.src), cache) })].filter(Boolean).join(',') : grade.filter(sf ? gS : g, { lutName: sf ? lutS : lutName, logName: grade.ensureLog(await withRange(sf ? gS : g, sf ? sf.clip.src : clip.src), cache) }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
-          const fade = Math.min(0.012, L / 4);
-          const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
+          const fade = Math.min(0.025, L / 4);
+          const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`, 'apad'].filter(Boolean).join(',');
           const args = ['-y'];
           const still = br && (br.photo || /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(br.src));
           if (still) args.push('-loop', '1', '-framerate', String(fps), '-t', String(L), '-i', br.src);
