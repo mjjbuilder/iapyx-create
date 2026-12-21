@@ -365,6 +365,20 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   await gradeStill(cmDir, { clips: [{ id: 'm', src: cmMain }] }, { clip: 'm', time: 1 }, { log: 'slog3-cine', stops: 0.5 }, logStill);
   assert(fs.existsSync(logStill), 'log graded still');
 
+  // one build at a time per project: a live lock from another process refuses, a stale one is ignored
+  const lockDir = path.join(cmDir, 'lock');
+  fs.mkdirSync(path.join(lockDir, '.iapyx'), { recursive: true });
+  const lockFile = path.join(lockDir, '.iapyx', 'build.lock');
+  const lp2 = { segments: [{ clip: 'x', in: 0, out: 1 }], clips: [], render: {} };
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: process.ppid, kind: 'final', at: Date.now() }));
+  let busyMsg = '';
+  try { await new Builder(lockDir, lp2).build('preview', path.join(lockDir, 'o.mp4')); } catch (e) { busyMsg = e.message; }
+  assert(/already running/.test(busyMsg), 'live lock refuses: ' + busyMsg);
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999, kind: 'final', at: Date.now() }));
+  busyMsg = '';
+  try { await new Builder(lockDir, lp2).build('preview', path.join(lockDir, 'o.mp4')); } catch (e) { busyMsg = e.message; }
+  assert(!/already running/.test(busyMsg) && !fs.existsSync(lockFile), 'stale lock ignored and released: ' + busyMsg);
+
   console.log('All pipeline tests passed.');
   if (!process.env.KEEP_TMP) fs.rmSync(tmp, { recursive: true, force: true });
 })().catch(e => { console.error(e); process.exit(1); });
