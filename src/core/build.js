@@ -19,6 +19,7 @@ const grade = require('./grade');
 const { Ass } = require('./ass');
 const { segLen, fpsOf, cuePlacements, normFx } = require('./edit');
 const { sideFor } = require('./multicam');
+const { matchFor } = require('./colormatch');
 
 const PROFILES = {
   'YouTube 1080p': { width: 1920, height: 1080, crf: 18, preset: 'medium' },
@@ -162,6 +163,10 @@ class Builder {
         const sf = !br && s.angle === 'side' ? sideFor(p, s.clip, pc.a, pc.b) : null;
         if (sf && !fs.existsSync(sf.clip.src)) throw new Error(`Side camera clip not found: ${sf.clip.src}. Is the drive plugged in?`);
         const sIn = sf ? Math.max(0, pc.a + sf.offset) : 0;
+        // matched to the main camera (Color page): its curves first, then the main camera's look
+        const mf = sf ? matchFor(this.dir, p, s.clip, (pc.a + pc.b) / 2) : null;
+        const mName = mf ? 'match-' + path.basename(mf) : null;
+        if (mf && !fs.existsSync(path.join(cache, mName))) fs.copyFileSync(mf, path.join(cache, mName));
         // layer 4 touches: punch-in zoom on the talking head, and how the part comes in
         const fx = normFx(s.fx) || {};
         const nextFx = normFx((p.segments[i + 1] || {}).fx) || {};
@@ -169,7 +174,7 @@ class Builder {
         const vIn = pc.fadeIn && fx.tin ? fx.tin : null;
         const vOut = pc.fadeOut && (nextFx.tin === 'dip' || (i === p.segments.length - 1 && endFade));
         const key = hash({ v: 4, zoom, vIn, vOut, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
-          br: br ? { src: br.src, at: +bIn.toFixed(3), fit: br.fit || 'fill', natural: 1 } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3), g: p.gradeSide ? gS : null } : null });
+          br: br ? { src: br.src, at: +bIn.toFixed(3), fit: br.fit || 'fill', natural: 1 } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3), g: mName ? null : p.gradeSide ? gS : null, m: mName } : null });
         const seg = path.join(cache, key + '.mkv');
         if (!fs.existsSync(seg)) {
           this.onProgress({ stage: label, pct: done / total * 0.85 });
@@ -178,7 +183,7 @@ class Builder {
           const td = Math.min(vIn === 'fade' ? 0.5 : 0.3, L / 3);
           const tf = vIn === 'flash' ? `fade=t=in:st=0:d=${td.toFixed(3)}:color=white` : vIn ? `fade=t=in:st=0:d=${td.toFixed(3)}` : null;
           const of = vOut ? `fade=t=out:st=${Math.max(0, L - Math.min(0.3, L / 3)).toFixed(3)}:d=${Math.min(0.3, L / 3).toFixed(3)}` : null;
-          const vf = [fit, zf, 'setsar=1', `fps=${fps}`, br ? null : grade.filter(sf ? gS : g, { lutName: sf ? lutS : lutName }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
+          const vf = [fit, zf, 'setsar=1', `fps=${fps}`, br ? null : mName ? [`lut3d=file=${mName}`, grade.filter(g, { lutName })].filter(Boolean).join(',') : grade.filter(sf ? gS : g, { lutName: sf ? lutS : lutName }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
           const fade = Math.min(0.012, L / 4);
           const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
           const args = ['-y'];
@@ -438,7 +443,7 @@ class Builder {
 }
 
 // One graded still for the Color page.
-async function gradeStill(dir, project, { clip, time }, g, out) {
+async function gradeStill(dir, project, { clip, time, match }, g, out) {
   const c = project.clips.find(x => x.id === clip) || project.clips[0];
   if (!c) throw new Error('Add footage first.');
   const cache = path.join(dir, '.iapyx', 'stills');
@@ -446,7 +451,9 @@ async function gradeStill(dir, project, { clip, time }, g, out) {
   g = grade.normalize(g);
   let lutName = null;
   if (g.lut && fs.existsSync(g.lut)) { lutName = 'lut-' + hash(g.lut) + '.cube'; fs.copyFileSync(g.lut, path.join(cache, lutName)); }
-  const vf = ['scale=-2:540', grade.filter(g, { lutName })].filter(Boolean).join(',');
+  let mName = null;
+  if (match && fs.existsSync(match)) { mName = 'match-' + path.basename(match); fs.copyFileSync(match, path.join(cache, mName)); }
+  const vf = ['scale=-2:540', mName && `lut3d=file=${mName}`, grade.filter(g, { lutName })].filter(Boolean).join(',');
   await media.ffmpeg(['-y', '-ss', String(time || 0), '-i', c.src, '-frames:v', '1', '-vf', vf, '-q:v', '3', out], { cwd: cache });
   return out;
 }

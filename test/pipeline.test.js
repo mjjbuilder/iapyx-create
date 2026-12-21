@@ -338,6 +338,25 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   const reo = project.open(mcDir).project;
   assert(reo.inserts.length === 1 && reo.inserts[0].items.length === 1 && !reo.montage, 'montage became an insert');
 
+  // other camera matched to the main one: same moments, side camera is darker and blue
+  const colormatch = require('../src/core/colormatch');
+  const cmDir = path.join(path.dirname(mcDir), 'cm');
+  fs.mkdirSync(cmDir, { recursive: true });
+  const cmMain = path.join(cmDir, 'main.mp4'), cmSide = path.join(cmDir, 'side.mp4');
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=6', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', cmMain]);
+  await media.ffmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=6', '-vf', 'eq=brightness=-0.12,colorbalance=rm=-0.25:bm=0.25', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', cmSide]);
+  const cmp = { clips: [{ id: 'm', src: cmMain, duration: 6, camera: 'main', alt: [{ clip: 's', offset: 0, from: 0, to: 6 }] }, { id: 's', src: cmSide, duration: 6, camera: 'side' }] };
+  const cm = await colormatch.matchSide(cmDir, cmp);
+  assert(cm.pairs.length === 1 && fs.existsSync(path.join(cmDir, cm.pairs[0].file)), 'match curve written');
+  assert(cm.pairs[0].before > 10 && cm.pairs[0].after < cm.pairs[0].before / 4, `color difference shrinks: ${cm.pairs[0].before} -> ${cm.pairs[0].after}`);
+  cmp.sideMatch = cm;
+  assert(colormatch.matchFor(cmDir, cmp, 'm', 3), 'match found for the main clip');
+  // the LUT really makes the side camera look like the main one through ffmpeg
+  const avg = async (file, vf) => { const { out } = await media.ffmpeg(['-ss', '3', '-i', file, '-frames:v', '1', '-vf', `${vf ? vf + ',' : ''}scale=1:1:flags=area,format=rgb24`, '-f', 'rawvideo', '-'], { binary: true, cwd: cmDir }); return [...out.slice(0, 3)]; };
+  const want = await avg(cmMain), raw = await avg(cmSide), fixed = await avg(cmSide, `lut3d=file=${cm.pairs[0].file.replace(/\\/g, '/')}`);
+  const dist = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  assert(dist(fixed, want) < dist(raw, want) / 3 && dist(fixed, want) <= 8, `matched picture: main ${want} side ${raw} fixed ${fixed}`);
+
   console.log('All pipeline tests passed.');
   if (!process.env.KEEP_TMP) fs.rmSync(tmp, { recursive: true, force: true });
 })().catch(e => { console.error(e); process.exit(1); });
