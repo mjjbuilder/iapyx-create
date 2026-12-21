@@ -23,7 +23,11 @@ let lib = null; // footage index, shared by all projects
 const jobs = new Map(); // id -> { cancelled, cancel }
 
 function createWindow() {
+  // Background jobs run without a window, so nobody mistakes one for the real app
+  // (it has no recent projects of its own and quits when the job ends).
+  const background = ['IAPYX_ADD_BROLL', 'IAPYX_RESTORE', 'IAPYX_RENDER', 'IAPYX_MATCH', 'IAPYX_REVISE', 'IAPYX_PREVIEW'].some(k => process.env[k]);
   win = new BrowserWindow({
+    show: !background, skipTaskbar: background,
     width: 1600, height: 1000, minWidth: 1100, minHeight: 700,
     backgroundColor: '#0a0c0e', title: 'Iapyx Create',
     icon: path.join(__dirname, '..', '..', 'build', 'icon.png'),
@@ -67,6 +71,8 @@ app.whenReady().then(() => {
     return { summary: `${r.file} (${r.duration.toFixed(1)} s)` };
   });
   if (process.env.IAPYX_MATCH) headless('match', (progress, state) => matchRun(process.env.IAPYX_MATCH, progress, state));
+  //   IAPYX_PREVIEW=dir   rebuilds the preview only
+  if (process.env.IAPYX_PREVIEW) headless('preview', (progress, state) => preview(process.env.IAPYX_PREVIEW, load(process.env.IAPYX_PREVIEW), progress, state));
   if (process.env.IAPYX_REVISE) headless('revise', (progress, state) => reviseRun(process.env.IAPYX_REVISE, null, progress, state));
   // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_PROJECT=dir IAPYX_STAGE=review] captures the window and quits.
   if (process.env.IAPYX_SCREENSHOT) {
