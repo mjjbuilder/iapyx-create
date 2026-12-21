@@ -111,6 +111,8 @@ const withRange = async (g, src) => (g && g.log ? { ...g, full: await fullRange(
 
 // Move a finished temp file into place. Windows can briefly hold a file open (virus
 // scan, indexer, a player), so retry for a few seconds instead of failing the build.
+const fpsNum = f => (/^\d+(\/\d+)?$/.test(String(f)) ? String(f) : '30').split('/').map(Number);
+
 function moveInto(tmp, dst) {
   for (let i = 0; ; i++) {
     try { fs.renameSync(tmp, dst); return; } catch (e) {
@@ -194,7 +196,14 @@ class Builder {
       if (!clip) throw new Error(`Part ${i + 1} of the edit points to a clip that is no longer in the footage folder.`);
       if (!fs.existsSync(clip.src)) throw new Error(`Footage not found: ${clip.src}. Is the drive plugged in?`);
       const label = `${kind === 'preview' ? 'Preview' : 'Render'}: part ${i + 1} of ${p.segments.length}`;
-      for (const pc of pieces(s, p.broll || [])) {
+      // Every piece is a whole number of frames, cut on one frame grid per part. Otherwise
+      // each video piece is rounded to frames on its own while its sound isn't, and the
+      // join leaves a few ms of silence or a jump in the voice (and the picture drifts).
+      const fr = fpsNum(fps).reduce((a, b) => a / b);
+      const snap = t => s.in + Math.round((t - s.in) * fr) / fr;
+      for (const pc0 of pieces(s, p.broll || [])) {
+        const pc = { ...pc0, a: snap(pc0.a), b: snap(pc0.b) };
+        if (pc.b - pc.a < 0.5 / fr) continue;
         const L = pc.b - pc.a;
         const br = pc.broll;
         if (br && !fs.existsSync(br.src)) throw new Error(`B-roll clip not found: ${br.src}. Is the drive plugged in?`);
@@ -224,8 +233,8 @@ class Builder {
           const tf = vIn === 'flash' ? `fade=t=in:st=0:d=${td.toFixed(3)}:color=white` : vIn ? `fade=t=in:st=0:d=${td.toFixed(3)}` : null;
           const of = vOut ? `fade=t=out:st=${Math.max(0, L - Math.min(0.3, L / 3)).toFixed(3)}:d=${Math.min(0.3, L / 3).toFixed(3)}` : null;
           const vf = [fit, zf, 'setsar=1', `fps=${fps}`, br ? null : mName ? [`lut3d=file=${mName}`, grade.filter(g, { lutName, logName: grade.ensureLog(await withRange(g, sf.clip.src), cache) })].filter(Boolean).join(',') : grade.filter(sf ? gS : g, { lutName: sf ? lutS : lutName, logName: grade.ensureLog(await withRange(sf ? gS : g, sf ? sf.clip.src : clip.src), cache) }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
-          const fade = Math.min(0.012, L / 4);
-          const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
+          const fade = Math.min(0.025, L / 4);
+          const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`, 'apad'].filter(Boolean).join(',');
           const args = ['-y'];
           const still = br && (br.photo || /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(br.src));
           if (still) args.push('-loop', '1', '-framerate', String(fps), '-t', String(L), '-i', br.src);
