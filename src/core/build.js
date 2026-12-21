@@ -109,6 +109,33 @@ async function fullRange(src) {
 }
 const withRange = async (g, src) => (g && g.log ? { ...g, full: await fullRange(src) } : g);
 
+// Move a finished temp file into place. Windows can briefly hold a file open (virus
+// scan, indexer, a player), so retry for a few seconds instead of failing the build.
+function moveInto(tmp, dst) {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, dst); return; } catch (e) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(e.code) || i >= 40) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
+  }
+}
+
+// One build at a time per project: two renders writing the same cached pieces fight
+// over the files. The lock holds the process id, so a lock left by a crash is ignored.
+function lockBuild(dir, kind) {
+  const file = path.join(dir, '.iapyx', 'build.lock');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    const o = JSON.parse(fs.readFileSync(file, 'utf8'));
+    let alive = false;
+    if (o.pid && o.pid !== process.pid) { try { process.kill(o.pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; } }
+    if (alive) throw Object.assign(new Error(`Another ${o.kind === 'final' ? 'render' : 'preview build'} is already running for this project (started ${new Date(o.at).toLocaleTimeString()}). Wait for it to finish, then try again.`), { busy: true });
+  } catch (e) { if (e.busy) throw e; }
+  const me = JSON.stringify({ pid: process.pid, kind, at: Date.now() });
+  fs.writeFileSync(file, me);
+  return () => { try { if (fs.readFileSync(file, 'utf8') === me) fs.unlinkSync(file); } catch { /* gone */ } };
+}
+
 class Builder {
   constructor(dir, project, { onProgress } = {}) {
     this.dir = dir; this.p = project;
@@ -123,6 +150,11 @@ class Builder {
 
   // kind: 'preview' or 'final'
   async build(kind, outFile) {
+    const unlock = lockBuild(this.dir, kind);
+    try { return await this._build(kind, outFile); } finally { unlock(); }
+  }
+
+  async _build(kind, outFile) {
     const p = this.p;
     if (!p.segments.length) throw new Error('Nothing to build yet. Add footage and press "Put it together" first.');
     const prof = profileFor(p, kind);
@@ -207,7 +239,7 @@ class Builder {
             '-t', String(L), '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60',
             '-c:a', 'pcm_s16le', '-map_metadata', '-1', key + '.tmp.mkv');
           await this.ff(args, cache, L, f => this.onProgress({ stage: label, pct: (done + f * L) / total * 0.85 }));
-          fs.renameSync(path.join(cache, key + '.tmp.mkv'), seg);
+          moveInto(path.join(cache, key + '.tmp.mkv'), seg);
         }
         done += L;
         list.push(seg);
@@ -301,7 +333,7 @@ class Builder {
     args.push('-filter_complex', fc.join(';'), '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
       '-c:a', 'aac', '-b:a', kind === 'preview' ? '160k' : '320k', '-movflags', '+faststart', tmp);
     await this.ff(args, work, D, f => this.onProgress({ stage: 'Adding music and finishing', pct: 0.86 + f * 0.14 }));
-    fs.renameSync(tmp, outFile);
+    moveInto(tmp, outFile);
     this.onProgress({ stage: 'Done', pct: 1 });
     return { file: outFile, duration: D, talk: total, extras };
   }
@@ -324,7 +356,7 @@ class Builder {
     const silent = L => ['-f', 'lavfi', '-t', L.toFixed(4), '-i', 'anullsrc=r=48000:cl=stereo'];
     const piece = async (name, L, build) => {
       const out = path.join(cache, name + '.mkv');
-      if (!fs.existsSync(out)) { await build(name + '.tmp.mkv'); fs.renameSync(path.join(cache, name + '.tmp.mkv'), out); }
+      if (!fs.existsSync(out)) { await build(name + '.tmp.mkv'); moveInto(path.join(cache, name + '.tmp.mkv'), out); }
       files.push(out); length += L;
     };
     const enc = ['-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', '-map_metadata', '-1'];
@@ -408,7 +440,7 @@ class Builder {
     if (!fs.existsSync(out)) {
       const vf = r === 90 ? 'transpose=1' : r === 270 ? 'transpose=2' : 'hflip,vflip';
       await this.ff(['-y', '-i', it.path, '-vf', vf, ...(ext === '.jpg' ? ['-q:v', '2', '-frames:v', '1'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '16', '-c:a', 'copy']), path.basename(out) + '.tmp' + ext], cache);
-      fs.renameSync(path.join(cache, path.basename(out) + '.tmp' + ext), out);
+      moveInto(path.join(cache, path.basename(out) + '.tmp' + ext), out);
     }
     return out;
   }
@@ -445,7 +477,7 @@ class Builder {
     vf += `;[t1]subtitles=f=card-${key}.ass:fontsdir=fonts,fade=t=in:st=0:d=0.5,fade=t=out:st=${D - 0.8}:d=0.8,format=yuv420p[v]`;
     await this.ff(['-y', ...inputs, '-filter_complex', vf, '-map', '[v]', '-map', '1:a', '-t', String(D),
       '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', 'card-' + key + '.tmp.mkv'], cache);
-    fs.renameSync(path.join(cache, 'card-' + key + '.tmp.mkv'), out);
+    moveInto(path.join(cache, 'card-' + key + '.tmp.mkv'), out);
     return out;
   }
 }
