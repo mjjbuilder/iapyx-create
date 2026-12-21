@@ -44,8 +44,20 @@ function insertItems(ins) {
   return (ins.items || []).map(x => (typeof x === 'string' ? { path: x } : x)).filter(x => x && x.path);
 }
 // Where a song is at the end of the talking, if the score is playing it then.
+// The talking part's length as rendered: every piece is cut on its part's frame grid,
+// so this can differ from the plain segment sum by a few frames over a long video.
+function talkLength(p, fps) {
+  const fr = fpsNum(fps).reduce((a, b) => a / b);
+  let n = 0;
+  for (const s of p.segments) {
+    const snap = t => s.in + Math.round((t - s.in) * fr) / fr;
+    for (const pc of pieces(s, p.broll || [])) { const L = snap(pc.b) - snap(pc.a); if (L >= 0.5 / fr) n += L; }
+  }
+  return n;
+}
+
 function songPosAtEnd(p, src) {
-  const T = p.segments.reduce((a, s) => a + segLen(s), 0);
+  const T = talkLength(p, fpsOf(p.clips));
   const c = cuePlacements(p, T).filter(c => c.track === src && c.end >= T - 1.5).pop();
   return c ? c.trackIn + (T - c.at) : null;
 }
@@ -165,7 +177,7 @@ class Builder {
     fs.mkdirSync(cache, { recursive: true });
     const W = prof.width, H = prof.height;
 
-    const total = p.segments.reduce((a, s) => a + segLen(s), 0);
+    const total = talkLength(p, fps);
     let done = 0;
     const list = [];
     const g = grade.normalize(p.grade);
