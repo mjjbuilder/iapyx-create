@@ -51,7 +51,7 @@ const ffmpeg = (args, opts) => run(ffmpegPath(), ['-hide_banner', '-nostdin', ..
 
 async function probe(file) {
   const { out } = await run(ffprobePath(), ['-v', 'error', '-show_entries',
-    'format=duration:stream=codec_type,codec_name,width,height,r_frame_rate:stream_tags=rotate:format_tags=creation_time',
+    'format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,pix_fmt,color_range:stream_tags=rotate:format_tags=creation_time',
     '-of', 'json', file]);
   const j = JSON.parse(out || '{}');
   const v = (j.streams || []).find(s => s.codec_type === 'video');
@@ -64,6 +64,7 @@ async function probe(file) {
     fps: d ? Math.round((n / d) * 100) / 100 : 0,
     vcodec: v ? v.codec_name : null,
     hasAudio: !!a,
+    fullRange: !!v && (/^yuvj/.test(v.pix_fmt || '') || v.color_range === 'pc'),
     created: (j.format && j.format.tags && j.format.tags.creation_time) || null
   };
 }

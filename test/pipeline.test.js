@@ -357,6 +357,14 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   const dist = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
   assert(dist(fixed, want) < dist(raw, want) / 3 && dist(fixed, want) <= 8, `matched picture: main ${want} side ${raw} fixed ${fixed}`);
 
+  // camera log to Rec.709: S-Log3 mid grey (code 420) lands near normal mid grey, a stop up is brighter
+  const lp = (code, stops = 0) => grade.logPixel('slog3-cine', stops, (code - 64) / 876, (code - 64) / 876, (code - 64) / 876)[0] * 255;
+  near(lp(420), 114, 8, 'S-Log3 mid grey');
+  assert(lp(420, 1) > lp(420) + 20 && lp(95) < 12 && lp(900) < 255.01, 'log curve shape');
+  const logStill = path.join(cmDir, 'log.jpg');
+  await gradeStill(cmDir, { clips: [{ id: 'm', src: cmMain }] }, { clip: 'm', time: 1 }, { log: 'slog3-cine', stops: 0.5 }, logStill);
+  assert(fs.existsSync(logStill), 'log graded still');
+
   console.log('All pipeline tests passed.');
   if (!process.env.KEEP_TMP) fs.rmSync(tmp, { recursive: true, force: true });
 })().catch(e => { console.error(e); process.exit(1); });

@@ -101,6 +101,14 @@ async function fitFilter(src, W, H, mode = 'fill') {
     `[fg]scale=${W}:${H}:force_original_aspect_ratio=decrease[ff];[bb][ff]overlay=(W-w)/2:(H-h)/2`;
 }
 
+// does this file use full-range levels? (decides how log code values are read)
+const rangeCache = new Map();
+async function fullRange(src) {
+  if (!rangeCache.has(src)) { try { rangeCache.set(src, !!(await media.probe(src)).fullRange); } catch { rangeCache.set(src, false); } }
+  return rangeCache.get(src);
+}
+const withRange = async (g, src) => (g && g.log ? { ...g, full: await fullRange(src) } : g);
+
 class Builder {
   constructor(dir, project, { onProgress } = {}) {
     this.dir = dir; this.p = project;
@@ -183,7 +191,7 @@ class Builder {
           const td = Math.min(vIn === 'fade' ? 0.5 : 0.3, L / 3);
           const tf = vIn === 'flash' ? `fade=t=in:st=0:d=${td.toFixed(3)}:color=white` : vIn ? `fade=t=in:st=0:d=${td.toFixed(3)}` : null;
           const of = vOut ? `fade=t=out:st=${Math.max(0, L - Math.min(0.3, L / 3)).toFixed(3)}:d=${Math.min(0.3, L / 3).toFixed(3)}` : null;
-          const vf = [fit, zf, 'setsar=1', `fps=${fps}`, br ? null : mName ? [`lut3d=file=${mName}`, grade.filter(g, { lutName })].filter(Boolean).join(',') : grade.filter(sf ? gS : g, { lutName: sf ? lutS : lutName }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
+          const vf = [fit, zf, 'setsar=1', `fps=${fps}`, br ? null : mName ? [`lut3d=file=${mName}`, grade.filter(g, { lutName, logName: grade.ensureLog(await withRange(g, sf.clip.src), cache) })].filter(Boolean).join(',') : grade.filter(sf ? gS : g, { lutName: sf ? lutS : lutName, logName: grade.ensureLog(await withRange(sf ? gS : g, sf ? sf.clip.src : clip.src), cache) }), tf, of, 'format=yuv420p'].filter(Boolean).join(',');
           const fade = Math.min(0.012, L / 4);
           const af = ['aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo', pc.fadeIn && `afade=t=in:st=0:d=${fade}`, pc.fadeOut && `afade=t=out:st=${Math.max(0, L - fade).toFixed(3)}:d=${fade}`].filter(Boolean).join(',');
           const args = ['-y'];
@@ -453,7 +461,7 @@ async function gradeStill(dir, project, { clip, time, match }, g, out) {
   if (g.lut && fs.existsSync(g.lut)) { lutName = 'lut-' + hash(g.lut) + '.cube'; fs.copyFileSync(g.lut, path.join(cache, lutName)); }
   let mName = null;
   if (match && fs.existsSync(match)) { mName = 'match-' + path.basename(match); fs.copyFileSync(match, path.join(cache, mName)); }
-  const vf = ['scale=-2:540', mName && `lut3d=file=${mName}`, grade.filter(g, { lutName })].filter(Boolean).join(',');
+  const vf = ['scale=-2:540', mName && `lut3d=file=${mName}`, grade.filter(g, { lutName, logName: grade.ensureLog(await withRange(g, c.src), cache) })].filter(Boolean).join(',');
   await media.ffmpeg(['-y', '-ss', String(time || 0), '-i', c.src, '-frames:v', '1', '-vf', vf, '-q:v', '3', out], { cwd: cache });
   return out;
 }

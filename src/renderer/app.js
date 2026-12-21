@@ -460,7 +460,7 @@ VIEWS.footage = async el => {
 VIEWS.color = async el => {
   const p = S.project;
   if (!p.clips.length || !p.segments.length) { el.innerHTML = head('Color', '') + `<div class="card"><p class="muted">Put the video together first.</p><button data-go="footage">Footage & music</button></div>`; return; }
-  const { presets, keys } = await call('grade:presets');
+  const { presets, keys, logs = {} } = await call('grade:presets');
   const LABEL = { exposure: 'Exposure', contrast: 'Contrast', saturation: 'Saturation', warmth: 'Warmth', tint: 'Tint (green ↔ magenta)', shadows: 'Shadows', highlights: 'Highlights', vignette: 'Vignette' };
   S.colorAt = S.colorAt ?? Math.min(editLength(p) / 3, 10);
   // with a second camera, each camera gets its own look (they rarely match out of the box)
@@ -484,6 +484,9 @@ VIEWS.color = async el => {
     <div class="card"><h3>Looks</h3><div class="row">${Object.keys(presets).map(n => `<button class="ghost tiny" data-preset="${esc(n)}">${esc(n)}</button>`).join('')}</div></div>
     <div class="card"><h3>Adjust</h3>${keys.map(k => `<label class="block" style="margin-bottom:6px"><span>${LABEL[k]}: <b data-gv="${k}">${g[k] || 0}</b></span><input type="range" min="${k === 'vignette' ? 0 : -100}" max="100" step="1" data-g="${k}" value="${g[k] || 0}"></label>`).join('')}
       <div class="row" style="margin-top:8px"><button class="ghost tiny" id="c-reset">Reset</button></div></div>
+    <div class="card"><h3>Camera log</h3><p class="small muted">Shot in a log profile? Pick it and the footage is converted to normal Rec.709 color with a soft film look, before the adjustments.</p>
+      <div class="row"><select id="c-log"><option value="">Not log (normal video)</option>${Object.entries(logs).map(([k, n]) => `<option value="${k}" ${g.log === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+      ${g.log ? `<label class="block" style="margin-top:8px"><span>Exposure: <b id="c-stv">${(+g.stops || 0).toFixed(2)}</b> stops</span><input type="range" id="c-stops" min="-3" max="3" step="0.05" value="${+g.stops || 0}"></label>` : ''}</div>
     <div class="card"><h3>LUT</h3><p class="small muted">Optional .cube file (for example your camera's log-to-Rec.709 LUT). Applied before the adjustments.</p>
       <div class="row"><span class="small grow" style="flex:1">${g.lut ? esc(base(g.lut)) : '<span class="muted">None</span>'}</span><button class="ghost tiny" id="c-lut">Pick</button>${g.lut ? '<button class="ghost tiny" id="c-nolut">Clear</button>' : ''}</div></div>
   </div></div>${nextBtn('l1', 'Layer 1: Main cut & music')}`;
@@ -513,9 +516,11 @@ VIEWS.color = async el => {
   };
   if ($('#c-match-off', el)) $('#c-match-off', el).onclick = () => { p.sideMatch.off = !p.sideMatch.off; S.gradeChanged = true; saveProject('sideMatch'); render(); };
   $$('[data-g]', el).forEach(r => { r.oninput = () => { g[r.dataset.g] = +r.value; $(`[data-gv="${r.dataset.g}"]`, el).textContent = r.value; changed(); }; });
-  $$('[data-preset]', el).forEach(b => { b.onclick = () => { const lut = g.lut; p[gKey] = { ...presets[b.dataset.preset], ...(lut ? { lut } : {}) }; S.gradeChanged = true; saveProject(gKey); render(); }; });
-  $('#c-reset', el).onclick = () => { p[gKey] = g.lut ? { lut: g.lut } : {}; S.gradeChanged = true; saveProject(gKey); render(); };
+  $$('[data-preset]', el).forEach(b => { b.onclick = () => { const lut = g.lut; p[gKey] = { ...presets[b.dataset.preset], ...(lut ? { lut } : {}), ...(g.log ? { log: g.log, stops: g.stops } : {}) }; S.gradeChanged = true; saveProject(gKey); render(); }; });
+  $('#c-reset', el).onclick = () => { p[gKey] = { ...(g.lut ? { lut: g.lut } : {}), ...(g.log ? { log: g.log } : {}) }; S.gradeChanged = true; saveProject(gKey); render(); };
   $('#c-at', el).oninput = e => { S.colorAt = +e.target.value; $('#c-atl', el).textContent = clock(S.colorAt); refresh(true); };
+  $('#c-log', el).onchange = e => { if (e.target.value) g.log = e.target.value; else { delete g.log; delete g.stops; } changed(); render(); };
+  if ($('#c-stops', el)) $('#c-stops', el).oninput = e => { g.stops = +e.target.value; $('#c-stv', el).textContent = (+e.target.value).toFixed(2); changed(); };
   $('#c-lut', el).onclick = async () => { const f = await call('dialog:files', 'LUT file', ['lut']); if (f.length) { g.lut = f[0]; changed(); render(); } };
   if ($('#c-nolut', el)) $('#c-nolut', el).onclick = () => { delete g.lut; changed(); render(); };
   $('#c-apply', el).onclick = async () => {
