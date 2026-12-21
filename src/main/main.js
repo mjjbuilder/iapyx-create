@@ -352,7 +352,7 @@ handle('grade:still', (dir, at, g, which, cam) => {
   const out = path.join(dir, '.iapyx', 'stills', `${which || 'after'}.jpg`);
   return gradeStill(dir, p, { clip: where.clip && where.clip.id, time: where.sourceTime, match: where.match }, g, out).then(f => ({ file: f, t: Date.now() }));
 });
-handle('grade:presets', () => ({ presets: grade.PRESETS, keys: grade.KEYS }));
+handle('grade:presets', () => ({ presets: grade.PRESETS, keys: grade.KEYS, logs: grade.LOGS }));
 
 // ---- review ----
 handle('edit:cut', (dir, t0, t1) => locked(dir, () => {
