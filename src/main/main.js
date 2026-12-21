@@ -14,6 +14,7 @@ const transcript = require('../core/transcript');
 const musicfeat = require('../core/musicfeat');
 const multicam = require('../core/multicam');
 const inserts = require('../core/inserts');
+const colormatch = require('../core/colormatch');
 const { Library } = require('../core/library');
 const { Builder, PROFILES, gradeStill, endCardLength } = require('../core/build');
 
@@ -65,6 +66,7 @@ app.whenReady().then(() => {
     const r = await b.build('final', path.join(dir, 'exports', name));
     return { summary: `${r.file} (${r.duration.toFixed(1)} s)` };
   });
+  if (process.env.IAPYX_MATCH) headless('match', (progress, state) => matchRun(process.env.IAPYX_MATCH, progress, state));
   if (process.env.IAPYX_REVISE) headless('revise', (progress, state) => reviseRun(process.env.IAPYX_REVISE, null, progress, state));
   // Dev/test hook: IAPYX_SCREENSHOT=out.png [IAPYX_PROJECT=dir IAPYX_STAGE=review] captures the window and quits.
   if (process.env.IAPYX_SCREENSHOT) {
@@ -203,7 +205,7 @@ handle('project:create', (dir, name) => { const r = project.create(dir, name); p
 handle('project:open', dir => { const r = project.open(dir); project.recents(recentsFile(), dir); return r; });
 // The UI sends only the top-level fields it changed, so it never overwrites work a
 // background job (put together, revise) saved in the meantime.
-const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll', 'musicPlan', 'gradeSide', 'inserts']);
+const UI_FIELDS = new Set(['workingTitle', 'thumbnail', 'thumbEdit', 'cut', 'grade', 'musicMix', 'render', 'fundraiser', 'music', 'notes', 'clips', 'broll', 'musicPlan', 'gradeSide', 'inserts', 'sideMatch']);
 handle('project:patch', (dir, patch) => locked(dir, () => {
   const p = load(dir);
   for (const [k, v] of Object.entries(patch || {})) if (UI_FIELDS.has(k)) p[k] = v;
@@ -326,6 +328,14 @@ async function preview(dir, p, progress, state, offset = 0) {
     return { ...r, project: cur };
   });
 }
+async function matchRun(dir, progress, state) {
+  const m = await colormatch.matchSide(dir, load(dir), { onProgress: x => progress({ stage: x.stage, pct: x.pct * 0.5 }), isCancelled: () => state.cancelled });
+  const p = await locked(dir, () => { const p = load(dir); p.sideMatch = m; p.revision++; return save(dir, p); });
+  const r = await preview(dir, p, x => progress({ stage: x.stage, pct: 0.5 + (x.pct || 0) * 0.5 }), state);
+  const b = m.pairs.reduce((a, x) => a + x.before, 0) / m.pairs.length, a = m.pairs.reduce((s2, x) => s2 + x.after, 0) / m.pairs.length;
+  return { ...r, summary: `matched ${m.pairs.length} stretches; average color difference ${b.toFixed(1)} -> ${a.toFixed(1)}` };
+}
+handle('color:matchSide', dir => job('preview', (progress, state) => matchRun(dir, progress, state)));
 handle('preview:build', dir => job('preview', (progress, state) => preview(dir, load(dir), progress, state)));
 
 handle('grade:still', (dir, at, g, which, cam) => {
@@ -335,10 +345,12 @@ handle('grade:still', (dir, at, g, which, cam) => {
     // the other camera at the same moment, or the middle of its first clip
     const sf = where.clip && multicam.sideFor(p, where.clip.id, where.sourceTime, where.sourceTime);
     const side = multicam.sideClips(p)[0];
-    where = sf ? { clip: sf.clip, sourceTime: where.sourceTime + sf.offset } : { clip: side, sourceTime: side ? side.duration / 2 : 1 };
+    const match = sf && p.sideMatch && !p.sideMatch.off && which !== 'before' ? colormatch.matchFor(dir, p, where.clip.id, where.sourceTime) : null;
+    where = sf ? { clip: sf.clip, sourceTime: where.sourceTime + sf.offset, match } : { clip: side, sourceTime: side ? side.duration / 2 : 1 };
+    if (match) g = p.grade || {};
   }
   const out = path.join(dir, '.iapyx', 'stills', `${which || 'after'}.jpg`);
-  return gradeStill(dir, p, { clip: where.clip && where.clip.id, time: where.sourceTime }, g, out).then(f => ({ file: f, t: Date.now() }));
+  return gradeStill(dir, p, { clip: where.clip && where.clip.id, time: where.sourceTime, match: where.match }, g, out).then(f => ({ file: f, t: Date.now() }));
 });
 handle('grade:presets', () => ({ presets: grade.PRESETS, keys: grade.KEYS }));
 

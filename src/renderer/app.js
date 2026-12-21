@@ -472,7 +472,8 @@ VIEWS.color = async el => {
   el.innerHTML = head('Color', 'Pick a look, then fine-tune. The preview and the final render use exactly this.') + `
   ${twoCams ? `<div class="card"><div class="row" style="align-items:center"><span>Grading:</span>
     <button class="${cam === 'main' ? '' : 'ghost'} tiny" data-cam="main">Main camera</button><button class="${cam === 'side' ? '' : 'ghost'} tiny" data-cam="side">Other angle</button>
-    <span class="small muted" style="flex:1">Each camera has its own look, so you can make them match.</span>${cam === 'side' ? '<button class="ghost tiny" id="c-copy">Copy the main camera\'s look</button>' : ''}</div></div>` : ''}
+    <span class="small muted" style="flex:1">${p.sideMatch && !p.sideMatch.off ? 'The other angle is matched to the main camera automatically, then gets the main camera\'s look.' : 'Each camera has its own look, so you can make them match.'}</span>${cam === 'side' && !(p.sideMatch && !p.sideMatch.off) ? '<button class="ghost tiny" id="c-copy">Copy the main camera\'s look</button>' : ''}</div>
+    <div class="row" style="align-items:center;margin-top:8px"><button class="tiny" id="c-match" ${busyKind('preview') ? 'disabled' : ''}>${p.sideMatch ? 'Match the cameras again' : 'Match the other angle to the main camera'}</button>${p.sideMatch ? `<button class="ghost tiny" id="c-match-off">${p.sideMatch.off ? 'Turn matching back on' : 'Turn matching off'}</button>` : ''}<span class="small muted" style="flex:1">Compares the same moments from both cameras and evens out their color, a minute of the shoot at a time.</span></div></div>` : ''}
   <div class="cols"><div>
     <div class="card"><div class="grid2"><div><h4>Before</h4><img id="c-before" style="width:100%;border-radius:8px;background:#000;aspect-ratio:16/9;object-fit:contain"></div>
       <div><h4>After</h4><img id="c-after" style="width:100%;border-radius:8px;background:#000;aspect-ratio:16/9;object-fit:contain"></div></div>
@@ -505,6 +506,12 @@ VIEWS.color = async el => {
   const changed = () => { S.gradeChanged = true; saveProject(gKey); refresh(false); };
   $$('[data-cam]', el).forEach(b => { b.onclick = () => { S.colorCam = b.dataset.cam; render(); }; });
   if ($('#c-copy', el)) $('#c-copy', el).onclick = () => { p.gradeSide = { ...(p.grade || {}) }; S.gradeChanged = true; saveProject('gradeSide'); render(); };
+  if ($('#c-match', el)) $('#c-match', el).onclick = async () => {
+    const run = runJob('color:matchSide', [S.dir]); setTimeout(() => S.stage === 'color' && render(), 200);
+    try { const r = await run; adopt(r.project); S.gradeChanged = false; toast('Cameras matched'); } catch { /* toast shown */ }
+    if (S.stage === 'color') render();
+  };
+  if ($('#c-match-off', el)) $('#c-match-off', el).onclick = () => { p.sideMatch.off = !p.sideMatch.off; S.gradeChanged = true; saveProject('sideMatch'); render(); };
   $$('[data-g]', el).forEach(r => { r.oninput = () => { g[r.dataset.g] = +r.value; $(`[data-gv="${r.dataset.g}"]`, el).textContent = r.value; changed(); }; });
   $$('[data-preset]', el).forEach(b => { b.onclick = () => { const lut = g.lut; p[gKey] = { ...presets[b.dataset.preset], ...(lut ? { lut } : {}) }; S.gradeChanged = true; saveProject(gKey); render(); }; });
   $('#c-reset', el).onclick = () => { p[gKey] = g.lut ? { lut: g.lut } : {}; S.gradeChanged = true; saveProject(gKey); render(); };
