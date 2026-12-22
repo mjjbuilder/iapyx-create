@@ -345,7 +345,9 @@ class Builder {
       for (const [k, sg] of insSongs.entries()) {
         args.push('-ss', sg.in.toFixed(3), '-t', (sg.len + 0.05).toFixed(3), '-i', sg.src);
         const ms = Math.round(sg.at * 1000);
-        const lv = sg.level.toFixed(3), from = sg.fromTalk ? Math.min(sg.level, (mm.volume / 100) * 1.5).toFixed(3) : lv;
+        // carrying on from the talking: start at exactly the level the song had there (no step)
+        const cue = sg.fromTalk ? cuePlacements(p, T).filter(c => path.resolve(abs(this.dir, c.track)) === path.resolve(abs(this.dir, sg.src)) && c.end >= T - 1.5).pop() : null;
+        const lv = sg.level.toFixed(3), from = sg.fromTalk ? Math.min(sg.level, (mm.volume / 100) * ((cue && cue.level) || 100) / 100).toFixed(3) : lv;
         const fo = Math.min(3, sg.len / 3);
         fc.push(`[${n}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:${sg.len.toFixed(3)},asetpts=N/SR/TB,` +
           `volume='${from}+(${lv}-${from})*min(1,t/2.5)':eval=frame${sg.fromTalk ? '' : ',afade=t=in:st=0:d=1'},afade=t=out:st=${(sg.len - fo).toFixed(3)}:d=${fo.toFixed(3)},adelay=${ms}|${ms}[s${k}]`);
