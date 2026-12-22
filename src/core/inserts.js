@@ -82,13 +82,13 @@ const PLAN_SCHEMA = { type: 'object', additionalProperties: false, required: ['s
     notes: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'handled', 'reply'],
       properties: { id: { type: 'string' }, handled: { type: 'boolean' }, reply: { type: 'string' } } } } } };
 
-const PLAN_SYSTEM = `You are the editor of the inserts in a talking-head video app. Inserts play after the creator finishes talking, full screen, in order: a "slides" insert is a run of photos/clips with a slow push-in over one of his songs; a "card" insert is one picture with words on it, faded in from and out to black. Every insert starts after a short black gap (seconds, "gap"), and the talking fades out into the first one.
+const PLAN_SYSTEM = `You are the editor of the inserts in a talking-head video app. Inserts play after the creator finishes talking, full screen, in order: a "slides" insert is a run of photos/clips with a slow push-in over one of their songs; a "card" insert is one picture with words on it, faded in from and out to black. Every insert starts after a short black gap (seconds, "gap"), and the talking fades out into the first one.
 
 You get the creator's open notes (with times in the preview, and which insert they fall in, if any) and the current inserts. Decide, for each insert to keep or create:
 - kind, name (short, for the app).
-- pick: true if its pictures should be chosen again from his footage library (e.g. the notes say pictures don't fit, are the wrong person, repeat, or should follow a rule). Then "instruction" says exactly what must be in every picture and what must not, in plain words someone can check by looking (e.g. "his father must be clearly visible; no pictures without his father; not the creator alone; not parties or flips"). For a card, instruction describes the one picture to find.
+- pick: true if its pictures should be chosen again from their footage library (e.g. the notes say pictures don't fit, are the wrong person, repeat, or should follow a rule). Then "instruction" says exactly what must be in every picture and what must not, in plain words someone can check by looking (e.g. "the person in the thumbnail must be clearly visible; no pictures without them; not the creator alone; not crowds"). For a card, instruction describes the one picture to find.
 - order: "age" (by the main person's age, young to old), "date" (by file date), or "keep".
-- referenceLast: true if the last picture should be the reference picture (his thumbnail) or the one matching it.
+- referenceLast: true if the last picture should be the reference picture (the video's thumbnail) or the one matching it.
 - song: number of the song (from the list) or -1 for none; songFromTalk: true if the song is already playing at the end of the talking and should carry on from there.
 - gap (seconds of black before it, usually 1 to 2), fadeIn, fadeOut (to black), zoom (constant slow push-in amount over each picture, 0.03 to 0.08; 0.05 is gentle).
 - text and sub: words on a card (e.g. "In loving memory of ...", and the dates under it); empty for slides.
@@ -99,7 +99,7 @@ For each note: handled = true if it's about the inserts (the ending, slideshow, 
 
 async function plan(settings, p, notes, { T, rangesList, tracks, thumbnail }) {
   const prompt = `The talking ends at ${fmt(T)} (${T.toFixed(1)} s).
-Reference picture (his thumbnail): ${thumbnail ? path.basename(thumbnail) : 'none'}.
+Reference picture (the video's thumbnail): ${thumbnail ? path.basename(thumbnail) : 'none'}.
 Songs: ${tracks.map((t, i) => `${i}. ${t.name}`).join('; ') || 'none'}
 Music playing at the end of the talking: ${JSON.stringify(cuePlacements(p, T).filter(c => c.end >= T - 2).map(c => ({ song: tracks.findIndex(t => t.src === c.track), name: path.basename(c.track) })))}
 
@@ -115,7 +115,7 @@ const PICK_SCHEMA = { type: 'object', additionalProperties: false, required: ['i
 async function pick(settings, catalog, instruction, max) {
   const lines = catalog.map(c => `${c.id} | ${c.date} | ${c.photo ? 'photo' : 'video ' + c.dur + 's'} | ${String(c.desc).replace(/\s+/g, ' ')} | ${(c.tags || []).join(', ')}`).join('\n');
   const r = await ask(settings, {
-    system: `You search a creator's personal footage library by its written descriptions. List the ids of every item that could match the request, most likely first, up to ${max}. Descriptions never name people, so match on what's visible (e.g. a father figure: an older man, a man with the creator as a child, a couple of parents). Include anything plausible: someone will look at each picture afterwards to check.`,
+    system: `You search a creator's personal footage library by its written descriptions. List the ids of every item that could match the request, most likely first, up to ${max}. Descriptions never name people, so match on what's visible (e.g. a parent: an older adult, an adult with the creator as a child, a couple of parents). Include anything plausible: someone will look at each picture afterwards to check.`,
     prompt: `Request: ${instruction}\n\nLibrary (id | date | kind | description | tags):\n${lines}`, schema: PICK_SCHEMA, effort: 'medium' });
   const ids = new Set(catalog.map(c => c.id));
   return [...new Set(r.ids || [])].filter(id => ids.has(id)).slice(0, max);
@@ -146,7 +146,7 @@ async function revise(dir, p, notes, { settings, lib, tracks, onProgress = () =>
 
   const brollPaths = new Set((p.broll || []).map(b => b.src));
   const brollPrints = [];
-  const refs = thumbnail ? [{ label: 'his thumbnail (the creator with his father)', buf: await look(thumbnail, 512) }] : [];
+  const refs = thumbnail ? [{ label: 'the video thumbnail (shows who the video is about)', buf: await look(thumbnail, 512) }] : [];
   const out = [];
   for (const [k, pi] of (pl.inserts || []).entries()) {
     if (isCancelled()) throw new Error('Cancelled');

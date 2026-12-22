@@ -44,9 +44,9 @@ app.whenReady().then(() => {
   settings.init(app.getPath('userData'));
   lib = new Library(settings.dir);
   createWindow();
-  // Headless jobs for running from a terminal on his PC (Remote Control), then quit:
+  // Headless jobs for running from a terminal, then quit:
   //   IAPYX_TOUR=out.mp4 IAPYX_PROJECT=dir   the app records itself going through its pages
-  //   IAPYX_ADD_BROLL='{json}' IAPYX_PROJECT=dir   adds his own clip as b-roll, rebuilds the preview
+  //   IAPYX_ADD_BROLL='{json}' IAPYX_PROJECT=dir   adds your own clip as b-roll, rebuilds the preview
   //   IAPYX_REVISE=dir   revise from every open note (Final review), rebuilds the preview
   if (process.env.IAPYX_TOUR) win.webContents.once('did-finish-load', () => tour(process.env.IAPYX_PROJECT, process.env.IAPYX_TOUR).catch(e => console.error(e)).finally(() => app.quit()));
   const headless = async (name, fn) => {
@@ -607,7 +607,7 @@ handle('inserts:items', (dir, id, opts) => locked(dir, async () => {
   let items = [];
   if (ins.source === 'library') {
     const words = String(ins.query || '').toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) throw new Error('Type what to look for, e.g. dad, or 2019 beach.');
+    if (!words.length) throw new Error('Type what to look for, e.g. beach, or 2019 birthday.');
     items = lib.catalog().filter(c => words.every(w => (c.desc + ' ' + (c.tags || []).join(' ') + ' ' + c.date + ' ' + c.path).toLowerCase().includes(w)))
       .sort((a, b) => String(a.date).localeCompare(String(b.date))).slice(0, 300).map(c => c.path);
   } else {
@@ -619,7 +619,7 @@ handle('inserts:items', (dir, id, opts) => locked(dir, async () => {
   p.revision++;
   return save(dir, p);
 }));
-// ---- layer 1: ums and uhs, listed so he can choose which to cut ----
+// ---- layer 1: ums and uhs, listed so you can choose which to cut ----
 async function fillerTranscripts(dir, p0, progress, state) {
   const s = settings.get();
   let tr = transcript.load(dir, p0);

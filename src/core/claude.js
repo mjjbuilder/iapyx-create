@@ -157,11 +157,11 @@ What you can change:
 - broll: cutaways that cover the talking head while the voice keeps playing (their own sound is never used). Each is {at: preview second where it starts, dur: seconds (2 to 8), id: a clip id from the footage catalog, srcIn: second inside that clip to start from, fit: "fill" (fills the frame, may crop the edges) or "whole" (shows all of it with black bars; use when a note says something important is cut off, or for tall photos of faces), why}. Each b-roll clip keeps its own natural color; the grade only applies to the talking head. Return the full list you want (keep the ones that still fit, with their current at/id/srcIn; drop or replace the ones a note objects to). If there is no catalog, return the current list unchanged. B-roll positions are in NEW edit time, so recompute them if you change segments.
 - cues: the music score. Each cue plays song number "track" from trackIn seconds (into the song) over at..end of the video (preview seconds), at level 0-150 percent of musicMix.volume, with fadeIn/fadeOut seconds. Return the full list. If the current score is empty, return [] and use musicMix (the songs then simply play in order). If a note asks for a different song or a different part of a song somewhere, change the cues; song shapes (energy, sections) are listed under Music tracks. Cue times are in NEW edit time.
 
-You cannot hear the audio or see the picture. You only know the notes, the timing, the clip names and the measured song shapes. If a note needs something you can't do (new footage, captions, a song he hasn't added, text on screen), mark it done=false and say briefly why in reply. Replies are one short sentence each, written to the creator. summary is one or two sentences on what changed.`;
+You cannot hear the audio or see the picture. You only know the notes, the timing, the clip names and the measured song shapes. If a note needs something you can't do (new footage, captions, a song the creator hasn't added, text on screen), mark it done=false and say briefly why in reply. Replies are one short sentence each, written to the creator. summary is one or two sentences on what changed.`;
 
 // The creator edits in layers; notes left on one layer only change that layer.
 const LAYER_SCOPE = {
-  main: 'These notes are on LAYER 1 (the main cut, his voice and the music). Change only segment in/out times, which segments exist and their order, musicMix and cues. Keep every segment\'s angle as it is (a part you split keeps its angle), and return grade and broll unchanged (b-roll positions recomputed only if timing moved).',
+  main: 'These notes are on LAYER 1 (the main cut, the voice and the music). Change only segment in/out times, which segments exist and their order, musicMix and cues. Keep every segment\'s angle as it is (a part you split keeps its angle), and return grade and broll unchanged (b-roll positions recomputed only if timing moved).',
   angles: 'These notes are on LAYER 2 (camera angles). Change only the angle of segments; you may split a segment to switch angle partway. Do not change what is said or the timing, and return grade, musicMix, cues and broll unchanged.',
   footage: 'These notes are on LAYER 3 (extra footage over the talking). Change only broll. Return segments, grade, musicMix and cues unchanged.'
 };
@@ -196,7 +196,7 @@ Music tracks (number: shape):
 ${tracks.length ? tracks.map((t, i) => `${i}. ${t.profile}`).join('\n') : 'none'}
 Current score (cues): ${JSON.stringify(cues)}
 ${lines.length ? `\nWhat is said, with preview times:\n${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}\n` : ''}
-Current b-roll: ${JSON.stringify(placements.filter(b => !b.custom).map(b => ({ at: b.at, dur: b.dur, id: b.lib, srcIn: b.srcIn, fit: b.fit || 'fill', why: b.why })))}${placements.some(b => b.custom) ? `\nPinned b-roll he added himself (stays as is; don't put other b-roll over these spans): ${JSON.stringify(placements.filter(b => b.custom).map(b => ({ at: b.at, dur: b.dur, what: b.why })))}` : ''}
+Current b-roll: ${JSON.stringify(placements.filter(b => !b.custom).map(b => ({ at: b.at, dur: b.dur, id: b.lib, srcIn: b.srcIn, fit: b.fit || 'fill', why: b.why })))}${placements.some(b => b.custom) ? `\nPinned b-roll the creator added (stays as is; don't put other b-roll over these spans): ${JSON.stringify(placements.filter(b => b.custom).map(b => ({ at: b.at, dur: b.dur, what: b.why })))}` : ''}
 
 Notes to address:
 ${JSON.stringify(noteList, null, 1)}
@@ -213,9 +213,9 @@ function catalogText(catalog) {
 const BROLL_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'broll'],
   properties: { summary: { type: 'string' }, broll: { type: 'array', items: BROLL_ITEM } } };
 
-const BROLL_SYSTEM = `You pick b-roll for a creator's talking-head YouTube video from his personal footage archive. B-roll is a cutaway that covers the talking head for a few seconds while his voice keeps playing.
+const BROLL_SYSTEM = `You pick b-roll for a creator's talking-head YouTube video from their personal footage archive. B-roll is a cutaway that covers the talking head for a few seconds while their voice keeps playing.
 
-Pick clips that show what he is talking about at that moment: the places, people, projects and events he mentions. Prefer clips whose date fits the time he is describing. Good b-roll is specific; skip generic matches. Leave the talking head on screen for emotional moments, direct address to the viewer, and the first 10 seconds. Don't cover more than about a third of the video in total. Don't use the same clip twice unless you start from a different part of it. Avoid clips marked shaky, dark, blurry or accidental.
+Pick clips that show what they are talking about at that moment: the places, people, projects and events they mention. Prefer clips whose date fits the time they are describing. Good b-roll is specific; skip generic matches. Leave the talking head on screen for emotional moments, direct address to the viewer, and the first 10 seconds. Don't cover more than about a third of the video in total. Don't use the same clip twice unless you start from a different part of it. Avoid clips marked shaky, dark, blurry or accidental.
 
 Each pick: at = preview second where it starts (at the start of the words it illustrates), dur = 2 to 8 seconds, id = clip id from the catalog, srcIn = second inside the clip to start from (stay within its length), fit = "fill" (fills the frame) or "whole" (all of it with black bars), why = a few words on what it shows and which line it goes with. summary: one or two sentences for the creator.
 
@@ -249,9 +249,9 @@ async function matchBroll(settings, p, lines, catalog, { existing = [], ask: ext
   if (!lines.length) throw new Error('No transcript yet.');
   const prompt = `Video: "${p.workingTitle || p.name}".
 
-What he says, with preview times (seconds):
+What they say, with preview times (seconds):
 ${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}
-${existing.length ? `\nB-roll already placed (keep these unless the request says otherwise; add around them): ${JSON.stringify(existing.filter(b => !b.custom).map(b => ({ at: b.at, dur: b.dur, id: b.lib, fit: b.fit || 'fill', why: b.why })))}\n` : ''}${existing.some(b => b.custom) ? `Pinned (his own, leave these spans alone): ${JSON.stringify(existing.filter(b => b.custom).map(b => ({ at: b.at, dur: b.dur })))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
+${existing.length ? `\nB-roll already placed (keep these unless the request says otherwise; add around them): ${JSON.stringify(existing.filter(b => !b.custom).map(b => ({ at: b.at, dur: b.dur, id: b.lib, fit: b.fit || 'fill', why: b.why })))}\n` : ''}${existing.some(b => b.custom) ? `Pinned (their own, leave these spans alone): ${JSON.stringify(existing.filter(b => b.custom).map(b => ({ at: b.at, dur: b.dur })))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
 Return the complete b-roll list.`;
   return ask(settings, { system: BROLL_SYSTEM + '\n' + catalogText(catalog), prompt, schema: BROLL_SCHEMA, effort: 'high' });
 }
@@ -259,15 +259,15 @@ Return the complete b-roll list.`;
 const SCORE_SCHEMA = { type: 'object', additionalProperties: false, required: ['summary', 'cues'],
   properties: { summary: { type: 'string' }, cues: { type: 'array', items: CUE_ITEM } } };
 
-const SCORE_SYSTEM = `You score a creator's talking-head YouTube video with his own music files, like a film editor choosing where each song and each part of a song goes.
+const SCORE_SYSTEM = `You score a creator's talking-head YouTube video with their own music files, like a film editor choosing where each song and each part of a song goes.
 
-You can't hear the songs. Each one was measured on his computer: length, tempo, energy over time (0-100), brightness (how much high end, 0-100), and sections labelled intro / quiet / build / peak / drop / steady / outro with their times. Treat energy and sections as the shape of the song: low, dark, slow parts feel reflective or sad; builds feel like rising hope or tension; peaks feel big and triumphant; bright, fast songs feel upbeat. Song names can hint at mood too.
+You can't hear the songs. Each one was measured on their computer: length, tempo, energy over time (0-100), brightness (how much high end, 0-100), and sections labelled intro / quiet / build / peak / drop / steady / outro with their times. Treat energy and sections as the shape of the song: low, dark, slow parts feel reflective or sad; builds feel like rising hope or tension; peaks feel big and triumphant; bright, fast songs feel upbeat. Song names can hint at mood too.
 
-You also get what he says with times, frames from the cut, and the b-roll that covers him. Read the emotional arc of the video: the hook, heavy or vulnerable moments, turning points, the hopeful or resolved ending.
+You also get what they say with times, frames from the cut, and the b-roll that covers them. Read the emotional arc of the video: the hook, heavy or vulnerable moments, turning points, the hopeful or resolved ending.
 
 Make cues. Each cue plays one song from trackIn (seconds into that song) for the span at..end of the video (preview seconds). Match the part of the song to the moment: start a song at a quiet section under a heavy story, line a build up with a turning point, let a peak land on the most uplifting line or a b-roll montage, and end the video on a song's real ending (outro) when you can, by choosing trackIn so the song's end meets the video's end. Leave gaps with no music where silence hits harder (a key confession or a pause). Change songs at moments where the mood changes, not mid-sentence. Cues may overlap by a few seconds for a crossfade; give both fades then. Don't loop a short song; use another song or leave a gap. You don't have to use every song.
 
-level is 0-150 percent of his music volume setting: about 100 for normal, 60-80 under quiet heavy talk, 120-150 for music-led moments with no talking. fadeIn/fadeOut are seconds (0-10). The app ducks music under his voice automatically. why: a few words on the pairing, written for him. summary: two or three plain sentences on the overall plan.`;
+level is 0-150 percent of their music volume setting: about 100 for normal, 60-80 under quiet heavy talk, 120-150 for music-led moments with no talking. fadeIn/fadeOut are seconds (0-10). The app ducks music under their voice automatically. why: a few words on the pairing, written for them. summary: two or three plain sentences on the overall plan.`;
 
 async function scoreMusic(settings, p, { tracks, lines = [], frames = [], placements = [], total, ask: extra = '' }) {
   // test hook: a canned answer instead of a real API call
@@ -278,8 +278,8 @@ async function scoreMusic(settings, p, { tracks, lines = [], frames = [], placem
 His songs (use the number as track):
 ${tracks.map((t, i) => `${i}. ${t.profile}`).join('\n')}
 
-${lines.length ? `What he says, with preview times (seconds):\n${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}` : 'No transcript is available; go by the frames and the title.'}
-${placements.length ? `\nB-roll cutaways (he keeps talking under them): ${placements.map(b => `${b.at.toFixed(1)}-${(b.at + b.dur).toFixed(1)}: ${b.desc || b.why}`).join('; ')}\n` : ''}${(p.musicPlan || []).length ? `\nCurrent score (keep what still fits): ${JSON.stringify(cuePlacementsBrief(p, total))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
+${lines.length ? `What they say, with preview times (seconds):\n${lines.map(l => `${l.start.toFixed(1)}-${l.end.toFixed(1)}: ${l.text}`).join('\n')}` : 'No transcript is available; go by the frames and the title.'}
+${placements.length ? `\nB-roll cutaways (they keep talking under them): ${placements.map(b => `${b.at.toFixed(1)}-${(b.at + b.dur).toFixed(1)}: ${b.desc || b.why}`).join('; ')}\n` : ''}${(p.musicPlan || []).length ? `\nCurrent score (keep what still fits): ${JSON.stringify(cuePlacementsBrief(p, total))}\n` : ''}${extra ? `\nHis request: ${extra}\n` : ''}
 ${frames.length ? `The images after this are frames from the cut, each labelled with its time.` : ''}
 Return the complete list of cues.`;
   const content = [{ type: 'text', text }];

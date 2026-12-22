@@ -9,14 +9,14 @@ A free, open-source desktop app for **simple talking-head videos**. Write the ti
 | 1 | **Title & thumbnail** | Working title (Claude can suggest some from your script), notes, thumbnail framing: import an image, drag to move, scroll to zoom, export at YouTube's 3840×2160 (Shorts 2160×3840) |
 | 2 | **Script** | Write it, see the word count and time on camera, get honest notes from Claude before you film |
 | 3 | **Footage & music** | Pick the folder you filmed into and add your music files. **Put it together** cuts out the pauses (jump cuts), joins the clips in recording order, and lays the music under your voice, dipping it while you talk |
-| 4 | **Color** | Looks (Warm, Cool, Punchy, Film, Moody, Bright, Black & white) and sliders for exposure, contrast, saturation, warmth, tint, shadows, highlights and vignette, with a before/after frame. Optional .cube LUT |
+| 4 | **Color** | Looks (Warm, Cool, Punchy, Film, Moody, Bright, Black & white) and sliders for exposure, contrast, saturation, warmth, tint, shadows, highlights and vignette, with a before/after frame. Each camera gets its own grade. Camera log conversion (Sony S-Log3) to Rec.709, an optional .cube LUT, and optional automatic matching of a second camera to the main one |
 | 5 | **Layer 1: Main** | The talking and the music: trim each part by 0.1 s, remove parts, **Ums and uhs**: lists each one with the words around it so you can play it and tick which to cut, pick and match music |
 | 6 | **Layer 2: Angles** | Which camera shows each part; redo the angles automatically (cameras lined up by sound) |
 | 7 | **Layer 3: Footage** | B-roll from your footage library over what you say (whole video or just the part you're on), and inserts: full-screen photos/clips after the talking over one of your songs |
 | 8 | **Layer 4: Touches** | Per-part transitions (fade from black, dip to black, white flash) and punch-in zooms, by hand or suggested by Claude |
 | 9 | **Final review** | Watch it all. Every layer page has notes (**N** to add one, **I**/**O** to mark a stretch, **X** to cut) and **Revise** changes only that layer; notes here can change anything. Undo on every page |
 | 10 | **Render** | YouTube 1080p, YouTube 4K, or vertical 1080×1920. Optional fundraiser end card with a QR code |
-| 11 | **Archive** | Copies the footage folder to the archive drive's footage folder (e.g. `E:\0 - Footage\<shoot>`) and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
+| 11 | **Archive** | Copies the footage folder to the archive drive's footage folder (e.g. `E:\Footage\<shoot>`) and the project to `<archive>\_Master Backup\…`, each file checked with SHA-256 |
 
 Plus a **Footage library** (shared by all projects): every video in your footage folders, described by Claude from a few frames, searchable, and used to find b-roll.
 
@@ -58,7 +58,7 @@ Everything else (putting it together, color, preview, render, archive) runs on y
 ## Project folders
 
 ```
-For Dad/
+My Video/
   project.json     title, thumbnail framing, footage folder, clips, music, the edit,
                    color, review notes, fundraiser card, render format
   script.md  brief.md  description.md
@@ -74,7 +74,21 @@ The edit is a list of segments `{clip, in, out}`. Projects made with the older 1
 
 ## How it renders
 
-Each segment is encoded once (graded, scaled, constant frame rate) and cached by its content, so a revision only re-encodes the parts that changed. Segments are joined without re-encoding, then one pass mixes the music (Claude's cues if you matched music, otherwise the playlist looped to cover the video; ducked under speech, muted where notes asked, faded) and normalizes loudness to -14 LUFS. The preview uses the same steps at 720p, so what you review is what you get.
+Each piece of the edit is encoded once (graded, scaled, constant frame rate) and cached by its content, so a revision only re-encodes the parts that changed. Pieces are cut on one frame grid with their sound trimmed to match, so picture and sound never drift apart. Missing pieces are built several at a time, and encoded on an NVIDIA GPU (NVENC) when there is one, otherwise with x264. Pieces are joined without re-encoding. Then one pass mixes the music (Claude's cues if you matched music, otherwise the playlist looped to cover the video; ducked under speech, muted where notes asked, faded), evens out the voice with gentle compression, and sets one fixed loudness for the whole video (-14 LUFS) with a peak limiter. The preview uses the same steps at 720p, so what you review is what you get (rebuild it after updating the app).
+
+Only one build runs per project at a time (`.iapyx/build.lock`); a second one is refused with a message.
+
+## Planned updates
+
+- Faster renders: decode camera footage on the GPU with correct full-range levels, run the color steps on the GPU, and build slideshow pieces in parallel like the talking pieces. The goal is a 16-minute 4K video in about 5 minutes.
+- Chapters for the description, generated from the transcript and the edit.
+- A warning when the preview was made by an older version of the app, and a one-click "Update preview".
+- Smarter matching of a second camera: match skin and neutral areas after the log conversion, not the whole frame.
+- Per-shot color adjustments (brighten or warm one take) on top of the camera grade.
+- More camera log profiles (Canon C-Log, Panasonic V-Log, Apple Log, etc.).
+- Upload to YouTube from the app: title, description, chapters, thumbnail and schedule.
+
+Known bugs and rough edges are listed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ## Development
 

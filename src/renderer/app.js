@@ -159,7 +159,7 @@ function confirmBox(title, body, okLabel = 'OK') {
 
 // ---------- projects ----------
 async function newProject() {
-  const name = await ask('Name this video', 'e.g. For Dad'); if (!name) return;
+  const name = await ask('Name this video', 'e.g. My First Video'); if (!name) return;
   const parent = await call('dialog:folder', 'Where should the project folder go? (your SSD videos folder)', S.settings.projectsRoot || undefined); if (!parent) return;
   await call('settings:set', { projectsRoot: parent }); S.settings.projectsRoot = parent;
   const dir = parent.replace(/[\\/]$/, '') + sep() + name.replace(/[<>:"/\\|?*]+/g, '').trim();
@@ -329,7 +329,7 @@ VIEWS.script = async el => {
   <div class="cols"><div><div class="card">${docEditor('script.md', 26)}<div class="row" style="margin-top:8px"><span class="small muted" id="sc-count">${count()}</span></div></div></div>
   <div><div class="card"><h3>Notes from Claude</h3><p class="small muted">An honest read before you film: what to cut, what's unclear, whether the hook works.</p>
     <button id="sc-notes">Get notes</button><div class="ai-out" id="sc-out" style="margin-top:10px;${S.scriptNotes ? '' : 'display:none'}">${esc(S.scriptNotes || '')}</div></div>
-    <div class="card"><h3>Filming</h3><p class="small muted">Film your talking head from this script and put the clips in one folder (for example D:\\0 - Footage\\2026-12-20 My Video\\Camera A). Then go to Footage &amp; music.</p></div></div></div>
+    <div class="card"><h3>Filming</h3><p class="small muted">Film your talking head from this script and put the clips in one folder (for example D:\\Footage\\2026-12-20 My Video\\Camera A). Then go to Footage &amp; music.</p></div></div></div>
   ${nextBtn('footage', 'Footage & music')}`;
   bindDocs(el, () => { $('#sc-count', el).textContent = count(); });
   $('#sc-notes', el).onclick = async () => {
@@ -598,7 +598,7 @@ const layerView = async (el, stg) => {
     ${layer === 'touches' ? `<div class="card"><h3>Touches <span class="pill">${p.segments.filter(x => x.fx).length}</span></h3>
       <p class="small muted">Set a transition and a punch-in zoom for the part you're on with the box under the video, or let Claude suggest them from what you say.</p>
       <div class="list" id="r-fxlist" style="max-height:28vh;overflow:auto"></div>
-      <input id="r-task" style="width:100%;margin:6px 0" placeholder="Optional: e.g. punch in on the jokes, keep the dad part clean">
+      <input id="r-task" style="width:100%;margin:6px 0" placeholder="Optional: e.g. punch in on the jokes, keep the intro clean">
       <button class="ghost" id="r-tsuggest" style="width:100%" ${working || !S.settings.claude.ready ? 'disabled' : ''}>${busyKind('touches') ? 'Adding touches…' : 'Suggest touches'}</button>
       ${busyKind('touches') ? progressBar('touches') : ''}</div>` : ''}
     <div class="card"><h3>Notes <span class="pill">${open.length} open</span></h3>
@@ -837,7 +837,7 @@ function insertsCard(box, working) {
       <div class="row" style="margin-top:8px;align-items:center"><span class="small">Photos and clips from</span>
         <select id="i-src"><option value="folder" ${sel.source !== 'library' ? 'selected' : ''}>a folder</option><option value="library" ${sel.source === 'library' ? 'selected' : ''}>my footage library (search)</option></select></div>
       <div class="row" id="i-folderrow" style="margin-top:6px;${sel.source === 'library' ? 'display:none' : ''}"><input id="i-folder" style="flex:1" placeholder="Folder with the photos or clips" value="${esc(sel.folder || '')}"><button class="ghost tiny" id="i-browse">Browse</button></div>
-      <div class="row" id="i-queryrow" style="margin-top:6px;${sel.source === 'library' ? '' : 'display:none'}"><input id="i-query" style="flex:1" placeholder="e.g. dad, or 2019 beach" value="${esc(sel.query || '')}"></div>
+      <div class="row" id="i-queryrow" style="margin-top:6px;${sel.source === 'library' ? '' : 'display:none'}"><input id="i-query" style="flex:1" placeholder="e.g. beach, or 2019 birthday" value="${esc(sel.query || '')}"></div>
       <button class="ghost" id="i-load" style="margin-top:6px">Load</button>
       <div class="thumbs small" id="i-thumbs" style="margin-top:8px;max-height:200px;overflow:auto"></div>
       <div class="grid2" style="margin-top:8px">
