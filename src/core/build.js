@@ -29,6 +29,24 @@ const PROFILES = {
 const PREVIEW = { width: 1280, height: 720, crf: 24, preset: 'veryfast' };
 const FONTS_DIR = path.join(__dirname, '..', '..', 'assets', 'fonts').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
 
+// Video encoder: the GPU (NVIDIA NVENC) when there is one, it's many times faster than
+// x264 on the CPU at 4K; otherwise x264. Checked once with a tiny test encode.
+let gpuOk = null;
+async function gpuEncoder() {
+  if (gpuOk === null) {
+    if (process.env.IAPYX_NO_GPU) gpuOk = false;
+    else {
+      try { await media.ffmpeg(['-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.2', '-c:v', 'h264_nvenc', '-f', 'null', '-']); gpuOk = true; }
+      catch { gpuOk = false; }
+    }
+  }
+  return gpuOk;
+}
+async function videoEnc(prof) {
+  if (await gpuEncoder()) return ['-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'hq', '-rc', 'vbr', '-cq', String(prof.crf + 1), '-b:v', '0', '-maxrate', prof.width > 2000 ? '120M' : '40M', '-bufsize', prof.width > 2000 ? '240M' : '80M', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-g', '60'];
+  return ['-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60'];
+}
+
 const hash = o => crypto.createHash('sha1').update(JSON.stringify(o)).digest('hex').slice(0, 16);
 const shortUrl = u => { try { const x = new URL(u); return (x.host + x.pathname).replace(/^www\./, '').replace(/\/$/, ''); } catch { return u; } };
 const abs = (dir, p) => (path.isAbsolute(p) ? p : path.join(dir, p));
@@ -169,6 +187,7 @@ class Builder {
   }
 
   async _build(kind, outFile) {
+    await gpuEncoder();
     const p = this.p;
     if (!p.segments.length) throw new Error('Nothing to build yet. Add footage and press "Put it together" first.');
     const prof = profileFor(p, kind);
@@ -234,7 +253,7 @@ class Builder {
         const zoom = !br && fx.zoom ? 1 + fx.zoom / 100 : 0;
         const vIn = pc.fadeIn && fx.tin ? fx.tin : null;
         const vOut = pc.fadeOut && (nextFx.tin === 'dip' || (i === p.segments.length - 1 && endFade));
-        const key = hash({ v: 4, zoom, vIn, vOut, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
+        const key = hash({ v: 4, enc: gpuOk, zoom, vIn, vOut, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
           br: br ? { src: br.src, at: +bIn.toFixed(3), fit: br.fit || 'fill', natural: 1 } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3), g: mName ? null : p.gradeSide ? gS : null, m: mName } : null });
         const seg = path.join(cache, key + '.mkv');
         if (!fs.existsSync(seg)) {
@@ -257,7 +276,7 @@ class Builder {
           if (!clip.hasAudio) args.push('-f', 'lavfi', '-t', String(L), '-i', 'anullsrc=r=48000:cl=stereo');
           // tpad holds the last frame if a b-roll clip is a little shorter than its slot
           args.push('-map', '0:v:0', '-map', clip.hasAudio ? `${ai}:a:0` : `${ai + 1}:a:0`, '-vf', vf + (br || sf ? `,tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}` : ''), '-af', af,
-            '-t', String(L), '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60',
+            '-t', String(L), ...(await videoEnc(prof)),
             '-c:a', 'pcm_s16le', '-map_metadata', '-1', key + '.tmp.mkv');
           await this.ff(args, cache, L, f => this.onProgress({ stage: label, pct: (done + f * L) / total * 0.85 }));
           moveInto(path.join(cache, key + '.tmp.mkv'), seg);
@@ -394,7 +413,7 @@ class Builder {
       if (!fs.existsSync(out)) { await build(name + '.tmp.mkv'); moveInto(path.join(cache, name + '.tmp.mkv'), out); }
       files.push(out); length += L;
     };
-    const enc = ['-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', '-map_metadata', '-1'];
+    const enc = [...(await videoEnc(prof)), '-c:a', 'pcm_s16le', '-map_metadata', '-1'];
     const gap = Math.max(0, ins.gap == null ? 1 : +ins.gap);
     const blackPiece = async L => piece('black-' + hash({ W, H, fps, L, crf: prof.crf }), L, tmp => this.ff(['-y', '-f', 'lavfi', '-i', `color=c=black:s=${W}x${H}:r=${fps}:d=${L}`, ...silent(L),
       '-map', '0:v', '-map', '1:a', '-t', String(L), ...enc, tmp], cache));
@@ -404,7 +423,7 @@ class Builder {
       const it = items[0];
       const hold = Math.max(3, +ins.hold || 7);
       const src = await this.rotated(it, cache);
-      const key = hash({ v: 2, src, size: fs.statSync(src).size, W, H, fps, hold, t: ins.text || '', s: ins.sub || '', crf: prof.crf });
+      const key = hash({ v: 2, enc: gpuOk, src, size: fs.statSync(src).size, W, H, fps, hold, t: ins.text || '', s: ins.sub || '', crf: prof.crf });
       await piece('card-' + key, hold, async tmp => {
         fs.mkdirSync(path.join(cache, 'fonts'), { recursive: true });
         for (const x of fs.readdirSync(FONTS_DIR)) if (x.endsWith('.ttf')) fs.copyFileSync(path.join(FONTS_DIR, x), path.join(cache, 'fonts', x));
@@ -439,7 +458,7 @@ class Builder {
       const photo = media.kindOf(src) === 'image';
       const first = i === 0, last = i === items.length - 1;
       const own = !photo && !song && (await media.probe(src)).hasAudio;
-      const key = hash({ v: 4, src, size: fs.statSync(src).size, i, L, W, H, fps, crf: prof.crf, zoom, first, last, own, fin: ins.fadeIn !== false, fout: ins.fadeOut !== false, fit: it.fit || ins.itemFit || 'soft' });
+      const key = hash({ v: 4, enc: gpuOk, src, size: fs.statSync(src).size, i, L, W, H, fps, crf: prof.crf, zoom, first, last, own, fin: ins.fadeIn !== false, fout: ins.fadeOut !== false, fit: it.fit || ins.itemFit || 'soft' });
       this.onProgress({ stage: `${ins.name || 'Insert'}: ${i + 1} of ${items.length}`, pct: 0.85 });
       await piece('ins-' + key, L, async tmp => {
         // fit at twice the size, then one constant push-in, scaled down every frame
@@ -484,7 +503,7 @@ class Builder {
   async endCard(cache, prof, fps, D) {
     const f = this.p.fundraiser;
     const W = prof.width, H = prof.height;
-    const key = hash({ v: 1, f: { t: f.title, n: f.note, u: f.url, q: f.showQr !== false }, W, H, fps, D, crf: prof.crf });
+    const key = hash({ v: 1, enc: gpuOk, f: { t: f.title, n: f.note, u: f.url, q: f.showQr !== false }, W, H, fps, D, crf: prof.crf });
     const out = path.join(cache, 'card-' + key + '.mkv');
     if (fs.existsSync(out)) return out;
     fs.mkdirSync(path.join(cache, 'fonts'), { recursive: true });
@@ -511,7 +530,7 @@ class Builder {
     } else vf += ';[t0]null[t1]';
     vf += `;[t1]subtitles=f=card-${key}.ass:fontsdir=fonts,fade=t=in:st=0:d=0.5,fade=t=out:st=${D - 0.8}:d=0.8,format=yuv420p[v]`;
     await this.ff(['-y', ...inputs, '-filter_complex', vf, '-map', '[v]', '-map', '1:a', '-t', String(D),
-      '-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60', '-c:a', 'pcm_s16le', 'card-' + key + '.tmp.mkv'], cache);
+      ...(await videoEnc(prof)), '-c:a', 'pcm_s16le', 'card-' + key + '.tmp.mkv'], cache);
     moveInto(path.join(cache, 'card-' + key + '.tmp.mkv'), out);
     return out;
   }
