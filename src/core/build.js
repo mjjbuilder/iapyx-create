@@ -47,6 +47,29 @@ async function videoEnc(prof) {
   return ['-c:v', 'libx264', '-preset', prof.preset, '-crf', String(prof.crf), '-g', '60'];
 }
 
+// Decode camera files on the GPU too (NVDEC) when it can read them; tested once per file.
+const hwCache = new Map();
+async function hwDecode(src) {
+  if (!gpuOk || process.env.IAPYX_NO_GPU) return false;
+  if (!hwCache.has(src)) {
+    let ok = false;
+    try {
+      const { err } = await media.ffmpeg(['-v', 'warning', '-hwaccel', 'cuda', '-i', src, '-frames:v', '3', '-f', 'null', '-']);
+      ok = !/fail|error|not supported|unsupported/i.test(err);
+    } catch { ok = false; }
+    hwCache.set(src, ok);
+  }
+  return hwCache.get(src);
+}
+const hwIn = async src => (await hwDecode(src) ? ['-hwaccel', 'cuda'] : []);
+// several pieces are built at once: one ffmpeg can't keep a big CPU and GPU busy
+const POOL = Math.max(2, Math.min(6, Math.floor(require('os').cpus().length / 4)));
+async function runPool(tasks, n) {
+  let next = 0;
+  const worker = async () => { while (next < tasks.length) { const t = tasks[next++]; await t(); } };
+  await Promise.all(Array.from({ length: Math.min(n, tasks.length) }, worker));
+}
+
 const hash = o => crypto.createHash('sha1').update(JSON.stringify(o)).digest('hex').slice(0, 16);
 const shortUrl = u => { try { const x = new URL(u); return (x.host + x.pathname).replace(/^www\./, '').replace(/\/$/, ''); } catch { return u; } };
 const abs = (dir, p) => (path.isAbsolute(p) ? p : path.join(dir, p));
@@ -174,10 +197,13 @@ class Builder {
     this.onProgress = onProgress || (() => {});
     this.proc = null; this.cancelled = false;
   }
-  cancel() { this.cancelled = true; try { this.proc && this.proc.kill(); } catch { /* gone */ } }
+  cancel() { this.cancelled = true; for (const pr of this.procs || []) { try { pr.kill(); } catch { /* gone */ } } }
   ff(args, cwd, total, sub) {
     if (this.cancelled) throw new Error('Cancelled');
-    return media.ffmpeg(args, { cwd, onSpawn: pr => { this.proc = pr; }, onStderr: s => sub && media.progress(s, total, sub) });
+    this.procs = this.procs || new Set();
+    let me = null;
+    return media.ffmpeg(args, { cwd, onSpawn: pr => { me = pr; this.proc = pr; this.procs.add(pr); }, onStderr: s => sub && media.progress(s, total, sub) })
+      .finally(() => me && this.procs.delete(me));
   }
 
   // kind: 'preview' or 'final'
@@ -221,6 +247,7 @@ class Builder {
     }
     const firstIns = (p.inserts || []).find(x => !x.off && insertItems(x).length);
     const endFade = !!(firstIns && (firstIns.gap == null || +firstIns.gap > 0));
+    const jobs = [];  // pieces that aren't cached yet, built after the walk
     for (let i = 0; i < p.segments.length; i++) {
       const s = p.segments[i];
       const clip = p.clips.find(c => c.id === s.clip);
@@ -256,8 +283,7 @@ class Builder {
         const key = hash({ v: 4, enc: gpuOk, zoom, vIn, vOut, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
           br: br ? { src: br.src, at: +bIn.toFixed(3), fit: br.fit || 'fill', natural: 1 } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3), g: mName ? null : p.gradeSide ? gS : null, m: mName } : null });
         const seg = path.join(cache, key + '.mkv');
-        if (!fs.existsSync(seg)) {
-          this.onProgress({ stage: label, pct: done / total * 0.85 });
+        if (!fs.existsSync(seg)) jobs.push({ L, run: async report => {
           const fit = br ? await fitFilter(br.src, W, H, br.fit) : sf ? await fitFilter(sf.clip.src, W, H) : `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
           const zf = zoom ? `scale=${Math.round(W * zoom / 2) * 2}:${Math.round(H * zoom / 2) * 2},crop=${W}:${H}` : null;
           const td = Math.min(vIn === 'fade' ? 0.5 : 0.3, L / 3);
@@ -270,20 +296,32 @@ class Builder {
           const still = br && (br.photo || /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(br.src));
           if (still) args.push('-loop', '1', '-framerate', String(fps), '-t', String(L), '-i', br.src);
           else if (br) args.push('-ss', bIn.toFixed(3), '-t', String(L), '-i', br.src);
-          else if (sf) args.push('-ss', sIn.toFixed(3), '-t', String(L), '-i', sf.clip.src);
-          args.push('-ss', String(pc.a), '-t', String(L), '-i', clip.src);
+          else if (sf) args.push(...(await hwIn(sf.clip.src)), '-ss', sIn.toFixed(3), '-t', String(L), '-i', sf.clip.src);
+          args.push(...(br || sf ? [] : await hwIn(clip.src)), '-ss', String(pc.a), '-t', String(L), '-i', clip.src);
           const ai = br || sf ? 1 : 0;
           if (!clip.hasAudio) args.push('-f', 'lavfi', '-t', String(L), '-i', 'anullsrc=r=48000:cl=stereo');
           // tpad holds the last frame if a b-roll clip is a little shorter than its slot
           args.push('-map', '0:v:0', '-map', clip.hasAudio ? `${ai}:a:0` : `${ai + 1}:a:0`, '-vf', vf + (br || sf ? `,tpad=stop_mode=clone:stop_duration=${L.toFixed(3)}` : ''), '-af', af,
             '-t', String(L), ...(await videoEnc(prof)),
             '-c:a', 'pcm_s16le', '-map_metadata', '-1', key + '.tmp.mkv');
-          await this.ff(args, cache, L, f => this.onProgress({ stage: label, pct: (done + f * L) / total * 0.85 }));
+          await this.ff(args, cache, L, report);
           moveInto(path.join(cache, key + '.tmp.mkv'), seg);
-        }
-        done += L;
+        }, label });
         list.push(seg);
       }
+    }
+    // build the missing pieces, several at a time
+    {
+      const prog = new Map();
+      const tell = stage => this.onProgress({ stage, pct: Math.min(1, [...prog.values()].reduce((a, b) => a + b, 0) / (total || 1)) * 0.85 });
+      done = total - jobs.reduce((a, j) => a + j.L, 0);
+      prog.set('cached', done);
+      await runPool(jobs.map((j, k) => async () => {
+        tell(j.label);
+        await j.run(f => { prog.set(k, f * j.L); tell(j.label); });
+        prog.set(k, j.L); tell(j.label);
+      }), POOL);
+      done = total;
     }
 
     // layer 3 inserts after the talking (e.g. photos over a song), each with its own song
