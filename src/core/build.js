@@ -61,7 +61,9 @@ async function hwDecode(src) {
   }
   return hwCache.get(src);
 }
-const hwIn = async src => (await hwDecode(src) ? ['-hwaccel', 'cuda'] : []);
+// GPU decode is OFF: it dropped the camera files' full-range flag, so graded shots came out
+// dark and flat. Kept for a later, verified fix (IAPYX_GPU_DECODE=1 to try it).
+const hwIn = async src => (process.env.IAPYX_GPU_DECODE && await hwDecode(src) ? ['-hwaccel', 'cuda'] : []);
 // several pieces are built at once: one ffmpeg can't keep a big CPU and GPU busy
 const POOL = Math.max(2, Math.min(6, Math.floor(require('os').cpus().length / 4)));
 async function runPool(tasks, n) {
@@ -280,7 +282,7 @@ class Builder {
         const zoom = !br && fx.zoom ? 1 + fx.zoom / 100 : 0;
         const vIn = pc.fadeIn && fx.tin ? fx.tin : null;
         const vOut = pc.fadeOut && (nextFx.tin === 'dip' || (i === p.segments.length - 1 && endFade));
-        const key = hash({ v: 4, enc: gpuOk, zoom, vIn, vOut, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
+        const key = hash({ v: 5, enc: gpuOk, zoom, vIn, vOut, src: clip.src, size: clip.size, a: pc.a, b: pc.b, fi: pc.fadeIn, fo: pc.fadeOut, g, lutStamp, W, H, crf: prof.crf, preset: prof.preset, fps,
           br: br ? { src: br.src, at: +bIn.toFixed(3), fit: br.fit || 'fill', natural: 1 } : null, side: sf ? { src: sf.clip.src, at: +sIn.toFixed(3), g: mName ? null : p.gradeSide ? gS : null, m: mName } : null });
         const seg = path.join(cache, key + '.mkv');
         if (!fs.existsSync(seg)) jobs.push({ L, run: async report => {
