@@ -315,7 +315,7 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   const fakeLib = { catalog: () => [...pics, path.join(insDir, 'p0copy.jpg')].map((f, i) => ({ id: 'id' + i, path: f, date: '2000-01-0' + (i + 1), dur: 8, desc: 'man', tags: [], people: 1, photo: true })) };
   insertsMod._setAsk(async (_s, { schema }) => {
     if (schema.required.includes('inserts')) return { summary: 'Rebuilt the ending.', notes: [{ id: 'n1', handled: true, reply: 'Done.' }, { id: 'n2', handled: false, reply: '' }],
-      inserts: [{ id: 'i1', kind: 'slides', name: 'Life', pick: true, instruction: 'dad', order: 'age', referenceLast: false, song: 0, songFromTalk: false, gap: 1, fadeIn: true, fadeOut: true, zoom: 0.05, text: '', sub: '', hold: 7, remove: false, drop: [] },
+      inserts: [{ id: 'i1', kind: 'slides', name: 'Life', pick: true, instruction: 'family', order: 'age', referenceLast: false, song: 0, songFromTalk: false, gap: 1, fadeIn: true, fadeOut: true, zoom: 0.05, text: '', sub: '', hold: 7, remove: false, drop: [] },
         { id: 'new1', kind: 'card', name: 'Memorial', pick: true, instruction: 'temple', order: 'keep', referenceLast: false, song: -1, songFromTalk: false, gap: 1, fadeIn: true, fadeOut: true, zoom: 0, text: 'In loving memory', sub: '1950 - 2020', hold: 6, remove: false, drop: [] }] };
     if (schema.required.includes('ids')) return { ids: ['id0', 'id1', 'id2', 'id3', 'id4'] };
     // look: green (id1) isn't him; ages make the order yellow, red, white; red's copy is a repeat
@@ -324,7 +324,7 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   });
   const pE = JSON.parse(JSON.stringify(mp)); pE.broll = [];
   const tracksE = [{ src: mp.music[0].src, name: 'a.wav' }];
-  const rE = await insertsMod.revise(mcDir, pE, [{ id: 'n1', t: 99, text: 'only dad' }, { id: 'n2', t: 1, text: 'music' }], { settings: {}, lib: fakeLib, tracks: tracksE });
+  const rE = await insertsMod.revise(mcDir, pE, [{ id: 'n1', t: 99, text: 'only family' }, { id: 'n2', t: 1, text: 'music' }], { settings: {}, lib: fakeLib, tracks: tracksE });
   assert.deepStrictEqual(rE.handled.map(n => n.id), ['n1'], 'only the ending note');
   assert.deepStrictEqual(pE.inserts[0].items.map(x => path.basename(x.path)), ['p2.jpg', 'p0.jpg', 'p3.jpg'], 'kept, ordered by age, repeat dropped: ' + JSON.stringify(pE.inserts[0].items));
   assert.strictEqual(pE.inserts[0].items[1].rot, 180, 'turned upright');

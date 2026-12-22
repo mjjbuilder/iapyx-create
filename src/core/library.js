@@ -225,7 +225,7 @@ class Library {
   byId(id) { return this.catalog().find(c => c.id === id); }
 }
 
-const DESCRIBE_SYSTEM = `You catalog a creator's personal video archive so clips can be found later to use as b-roll in his videos. For each clip you see a few frames. Describe what is visibly in it, concretely and briefly: who or what, doing what, where, and any visible text, objects or events that someone might search for (e.g. "drone on a launch rail in a desert", "father and son at a dinner table in a cabin", "hospital hallway", "PC build, GPU close-up"). Do not guess names of people. If a clip's frames differ a lot, describe the sequence. Keep each clip separate. quality: usable, or the main problem (shaky, dark, blurry, mostly black, screen recording, accidental). people: how many people are visible at most.`;
+const DESCRIBE_SYSTEM = `You catalog a creator's personal video archive so clips can be found later to use as b-roll in their videos. For each clip you see a few frames. Describe what is visibly in it, concretely and briefly: who or what, doing what, where, and any visible text, objects or events that someone might search for (e.g. "drone on a launch rail in a desert", "family at a dinner table in a cabin", "hospital hallway", "PC build, GPU close-up"). Do not guess names of people. If a clip's frames differ a lot, describe the sequence. Keep each clip separate. quality: usable, or the main problem (shaky, dark, blurry, mostly black, screen recording, accidental). people: how many people are visible at most.`;
 const CLIP_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['clip', 'desc', 'tags', 'setting', 'people', 'quality', 'shot'],
   properties: {

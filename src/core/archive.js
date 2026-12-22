@@ -1,7 +1,7 @@
 // Archive: when a video is done, put everything on the archive drive.
 //
 //   footage   the whole footage folder (card structure, sidecar files and all) is copied
-//             to the archive drive's footage folder (e.g. E:\0 - Footage\<same shoot name>). If it's already there,
+//             to the archive drive's footage folder (e.g. E:\Footage\<same shoot name>). If it's already there,
 //             identical files are skipped.
 //   project   the project folder (script, music, thumbnails, exports, project.json) is
 //             copied to <archive>\_Master Backup\<same path as on the master drive>.
@@ -50,7 +50,7 @@ function plan(dir, p, s) {
     else {
       const root = (s.footageRoots || []).find(r => under(ff, r) && !under(r, archive));
       const relPath = root ? path.relative(root, ff) : (/^\d{4}-\d{2}-\d{2}/.test(path.basename(ff)) ? path.basename(ff) : `${today()} ${p.name}`);
-      // the archive drive's own footage folder (e.g. E:\0 - Footage), else <archive>\Footage
+      // the archive drive's own footage folder (e.g. E:\Footage), else <archive>\Footage
       const archFootage = (s.footageRoots || []).find(r => under(r, archive)) || path.join(archive, 'Footage');
       footageDest = path.join(archFootage, relPath);
       for (const f of listFiles(ff)) jobs.push({ kind: 'footage', src: f, dest: path.join(footageDest, path.relative(ff, f)) });

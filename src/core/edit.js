@@ -299,7 +299,7 @@ function anchorAt(p, t) { const l = locate(p, t); return l ? { clip: l.segment.c
 
 // B-roll from Claude: [{at (preview s), dur, id (catalog id), srcIn, why}] -> anchored entries.
 function anchorBroll(p, items, catalog) {
-  const out = (p.broll || []).filter(b => b.custom);  // his own clips stay
+  const out = (p.broll || []).filter(b => b.custom);  // the creator's own clips stay
   for (const it of items || []) {
     const c = catalog.find(x => x.id === it.id);
     if (!c) continue;

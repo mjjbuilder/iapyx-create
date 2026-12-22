@@ -4,9 +4,9 @@ const fs = require('fs');
 const path = require('path');
 
 const DEFAULTS = {
-  footageRoots: process.platform === 'win32' ? ['D:\\0 - Footage', 'E:\\0 - Footage'] : [],
-  archiveRoot: process.platform === 'win32' ? 'E:\\' : '',   // archive drive: footage + _Master Backup
-  masterRoot: process.platform === 'win32' ? 'D:\\' : '',    // master SSD where projects live
+  footageRoots: [],      // folders the footage library indexes (set in Setup)
+  archiveRoot: '',       // archive drive: footage + _Master Backup (set in Setup)
+  masterRoot: '',        // drive where projects live (set in Setup)
   projectsRoot: '',
   ffmpegPath: '',        // empty = bundled ffmpeg-static
   ffprobePath: '',       // empty = bundled ffprobe-static
@@ -38,11 +38,6 @@ function get() {
   let saved = {};
   try { if (file && fs.existsSync(file)) saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* bad file: fall back to defaults */ }
   cache = deepMerge(DEFAULTS, saved);
-  // The older version's default footage folders (D:\Footage, E:\Footage) don't exist on
-  // the author's drives; the real ones are "0 - Footage". Swap them if they're missing.
-  if (Array.isArray(saved.footageRoots) && saved.footageRoots.join('|') === 'D:\\Footage|E:\\Footage' && !saved.footageRoots.some(r => fs.existsSync(r))) {
-    cache.footageRoots = DEFAULTS.footageRoots;
-  }
   // Claude now runs on the subscription through Claude Code: forget any API key saved before
   if (cache.claude && 'apiKey' in cache.claude) {
     delete cache.claude.apiKey;
