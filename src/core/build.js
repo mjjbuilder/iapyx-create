@@ -289,6 +289,10 @@ class Builder {
     fs.writeFileSync(path.join(work, 'list.txt'), list.map(f => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n') + '\n');
 
     this.onProgress({ stage: 'Adding music and finishing', pct: 0.86 });
+    // The voice is evened out gently (soft, slow compression) instead of by a loudness
+    // normaliser riding the gain: that pulled loud words down several dB right after every
+    // pause, and jumped the level where the song carries on after the talking.
+    const VOICE = 'acompressor=threshold=0.089:ratio=2.5:attack=8:release=200:knee=3:detection=rms';
     const args = ['-y', '-f', 'concat', '-safe', '0', '-i', 'list.txt'];
     const mm = p.musicMix;
     const tracks = (p.music || []).filter(m => !m.skip && fs.existsSync(abs(this.dir, m.src)));
@@ -307,10 +311,10 @@ class Builder {
       const mutes = (mm.mute || []).filter(r => r.end > r.start).map(r => `between(t,${(+r.start).toFixed(2)},${(+r.end).toFixed(2)})`);
       const muteExpr = mutes.length ? `,volume='if(${mutes.join('+')},0,1)':eval=frame` : '';
       fc.push(`${cues.map((_, i) => `[c${i}]`).join('')}amix=inputs=${cues.length}:normalize=0:duration=longest,apad,atrim=0:${T.toFixed(3)},volume=${vol}${muteExpr},apad,atrim=0:${D.toFixed(3)}[music]`);
-      fc.push('[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=2[voice][key]');
+      fc.push('[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,' + VOICE + ',asplit=2[voice][key]');
       if (mm.duck) fc.push('[music][key]sidechaincompress=threshold=0.03:ratio=6:attack=30:release=600[bed]');
       else fc.push('[key]anullsink', '[music]anull[bed]');
-      fc.push('[voice][bed]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]');
+      fc.push('[voice][bed]amix=inputs=2:duration=first:normalize=0[a]');
     } else if (tracks.length && mm.volume > 0) {
       // repeat the playlist until it covers the whole video
       const seq = [];
@@ -324,12 +328,12 @@ class Builder {
       const fi = Math.max(0, +mm.fadeIn || 0), fo = Math.max(0, +mm.fadeOut || 0);
       fc.push(`${seq.map((_, i) => `[m${i}]`).join('')}concat=n=${seq.length}:v=0:a=1,atrim=0:${T.toFixed(3)},asetpts=N/SR/TB,volume=${vol}${muteExpr}` +
         (fi ? `,afade=t=in:st=0:d=${fi}` : '') + (fo ? `,afade=t=out:st=${Math.max(0, T - fo).toFixed(3)}:d=${fo}` : '') + `,apad,atrim=0:${D.toFixed(3)}[music]`);
-      fc.push('[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=2[voice][key]');
+      fc.push('[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,' + VOICE + ',asplit=2[voice][key]');
       if (mm.duck) fc.push('[music][key]sidechaincompress=threshold=0.03:ratio=6:attack=30:release=600[bed]');
       else fc.push('[key]anullsink', '[music]anull[bed]');
-      fc.push('[voice][bed]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]');
+      fc.push('[voice][bed]amix=inputs=2:duration=first:normalize=0[a]');
     } else {
-      fc.push('[0:a]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[a]');
+      fc.push('[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,' + VOICE + '[a]');
     }
     if (insSongs.length) {
       // each insert's song as one continuous track; one that carries on from the
@@ -347,8 +351,16 @@ class Builder {
           `volume='${from}+(${lv}-${from})*min(1,t/2.5)':eval=frame${sg.fromTalk ? '' : ',afade=t=in:st=0:d=1'},afade=t=out:st=${(sg.len - fo).toFixed(3)}:d=${fo.toFixed(3)},adelay=${ms}|${ms}[s${k}]`);
         labels.push(`[s${k}]`); n++;
       }
-      fc.push(`[a0]${labels.join('')}amix=inputs=${labels.length + 1}:normalize=0:duration=first,alimiter=limit=0.95[a]`);
+      fc.push(`[a0]${labels.join('')}amix=inputs=${labels.length + 1}:normalize=0:duration=first[a]`);
     }
+    // Master: measure the finished mix once, then one fixed gain for the whole video
+    // (-14 LUFS, YouTube's level) and a light, fast peak limiter.
+    fc[fc.length - 1] = fc[fc.length - 1].replace(/\[a\]$/, '[mix]');
+    this.onProgress({ stage: 'Measuring loudness', pct: 0.86 });
+    const meas = await this.ff([...args, '-filter_complex', fc.join(';') + ';[mix]ebur128=framelog=quiet[m]', '-map', '[m]', '-f', 'null', '-'], work, D);
+    const I = +((/I:\s+(-?[\d.]+) LUFS/.exec(String(meas && meas.err).split('Summary:').pop()) || [])[1]);
+    const gain = Number.isFinite(I) ? Math.max(-10, Math.min(18, -14 - I)) : 0;
+    fc.push(`[mix]volume=${gain.toFixed(2)}dB,alimiter=limit=0.84:attack=5:release=80:level=disabled,aresample=48000[a]`);
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     const tmp = outFile.replace(/\.mp4$/i, '') + '.part.mp4';
     args.push('-filter_complex', fc.join(';'), '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
